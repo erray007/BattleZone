@@ -83,7 +83,7 @@ The options menu has two settings that are new in the NVGT port. Both are saved 
 - Teleported enemies can be heard again.
 - The game can no longer pick an enemy sound file that doesn't exist.
 - The instructions menu item opens `user guide.txt`.
-- Escape now goes back to the previous menu from the difficulty, enemy gender and sword sound menus. Before, it did nothing there, and leaving the sword menu without a choice saved an invalid value.
+- Escape now exits the game from the main menu and goes back to the previous menu from the difficulty, enemy gender and sword sound menus. Before, it did nothing there, and leaving the sword menu without a choice saved an invalid value.
 - The debug key C, which showed a call stack, is removed.
 
 ## Development

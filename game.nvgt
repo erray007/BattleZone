@@ -115,7 +115,7 @@ main.add_item_tts("load last saved game");
 main.add_item_tts("Read instructions");
 main.add_item_tts("Change options");
 main.add_item_tts("exit");
-main.allow_escape=false;
+main.allow_escape=true;
 return main.run_extended("Battle zone main menu. Select an item from the menu",true,1,true);
 }
 void read_instructions() {
