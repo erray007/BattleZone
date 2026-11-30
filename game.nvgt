@@ -246,31 +246,38 @@ return;
 void genderofenemy() {
 dynamic_menu menu;
 menu.add_click_sound("sounds/menuclick.wav");
-menu.allow_escape=false;
+menu.allow_escape=true;
 menu.add_item_tts("male");
 menu.add_item_tts("female");
 menu.add_item_tts("both");
-enemygender=menu.run_extended("select the gender of enemy you want!",true,1,true);
+// Escape goes back to the options menu and keeps the current choice.
+int result=menu.run_extended("select the gender of enemy you want!",true,enemygender,true);
+if(result>0) enemygender=result;
 }
 void swordplay() {
 dynamic_menu swordmenu;
 swordmenu.add_click_sound("sounds/menuclick.wav");
-swordmenu.allow_escape=false;
+swordmenu.allow_escape=true;
 swordmenu.add_item("sounds/sword1.wav");
 swordmenu.add_item("sounds/sword2.wav");
 swordmenu.add_item("sounds/sword3.wav");
 swordmenu.add_item_tts("random");
 swordmenu.wrap=true;
-whichsword=swordmenu.run("Select the sword sound you want",true);
+int result=swordmenu.run("Select the sword sound you want",true);
+if(result>0) whichsword=result;
 }
-void chooseDiff() {
+// Returns false when escape was pressed, so the player goes back to the main menu.
+bool chooseDiff() {
 dynamic_menu diffmenu;
 diffmenu.add_item_tts("boring blast");
 diffmenu.add_item_tts("Medium mass murder");
 diffmenu.add_item_tts("Advanced arson");
 diffmenu.add_item_tts("I just wanna die now!");
-diffmenu.allow_escape=false;
-gameDiff=diffmenu.run_extended("Choose your difficulty level!",true,1,true);
+diffmenu.allow_escape=true;
+int result=diffmenu.run_extended("Choose your difficulty level!",true,1,true);
+if(result<=0) return false;
+gameDiff=result;
+return true;
 }
 void reset_session_state() {
 iveheardtheconv=false;

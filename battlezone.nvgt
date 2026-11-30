@@ -15,8 +15,7 @@ switch(choice) {
 case 1:
 case 2:
 reality=choice==2;
-chooseDiff();
-run_game(true);
+if(chooseDiff()) run_game(true);
 break;
 case 3:
 run_game(false);
