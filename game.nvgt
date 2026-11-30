@@ -1,0 +1,1487 @@
+// Battle Zone game logic. battlezone.nvgt is the entry point; tests include this file directly.
+#include "audio.nvgt"
+#include "autopilot.nvgt"
+#include "diffstuff.nvgt"
+#include "learn_game_sounds.nvgt"
+#include "bossfights.nvgt"
+#include "classes.nvgt"
+#include "dynamic_menu.nvgt"
+// Control flow signals. The BGT original returned to the menu and restarted levels by calling functions recursively, which grew the call stack forever; these exceptions unwind back to the game loop instead.
+const string SIGNAL_LOOP="battlezone:loop";
+const string SIGNAL_MENU="battlezone:menu";
+const int GENDER_MALE=1, GENDER_FEMALE=2;
+const int WEAPON_GUN=3;
+const string SAVE_FILE="savefile.sav";
+const string OPTIONS_FILE="opt.ini";
+int playerposition=0, playerhealth=250, levelendposition=100, level=1, numberofpits=2, levelenemies=10, beatengame=14, current_weapon=1, ammo=5, gunrange=8, moveinterval=400, potions=0, playerpoints=0, numberofblades=1, boobyposition=-1, boobies=0, boulders=2, timebonuspoints=0, musictype=7, levelpoints=0, totalpoints=0, lives=3, fireballs=3, evades=0, whichsword=4, enemygender=3, itemtime=24, polices=4;
+int gameDiff=1;
+int item_lane=0;
+// Set by complete_level so the first footstep plays after the new level is built instead of being stopped by it.
+bool step_after_init=false;
+float temp_volume=-8;
+double armor=0;
+int[] teleportpositions;
+bool jumping=false, isItemFalling=false, avoiding=false, isUsingLaptop=false, ducked=false, stopall=false, enemytaunt=true, reality=false, iveheardtheconv=false, game_paused=false;
+// Cheat flags.
+bool chavoid=false, chitems=false;
+sound music, ambience, itemsound, levelend, boobysound, cough;
+string music_file;
+string[]@ step_files=array<string>();
+timer intheair, movetimer, itemfalling, changer, leveltimer, machineguntimer, ducktimer;
+tts_voice voice;
+movable_hazard[] boulder;
+movable_hazard[] fireball;
+enem[] enemy;
+enem boss;
+neuter[] police;
+hazard[] pit;
+hazard[] blades;
+void play_intro() {
+sound gamestart;
+if(!gamestart.load("sounds/intro.ogg")) return;
+gamestart.play();
+while(gamestart.playing&&gamestart.volume>-45) {
+if(key_pressed(KEY_RETURN)) {
+for(int x=0; x<100; x++) {
+gamestart.volume=gamestart.volume-0.5;
+wait(10);
+}
+}
+wait(5);
+}
+gamestart.stop();
+}
+// Runs one game session until the player returns to the menu; every level restart unwinds to here instead of nesting another loop.
+void run_game(bool fresh) {
+try {
+if(fresh) start();
+else if(!loadgame()) return;
+}
+catch {
+if(!handle_signal()) return;
+}
+while(true) {
+try {
+if(level==10) bonuskeys();
+else if(autopiloting) autopilot_loop();
+else keys();
+}
+catch {
+if(!handle_signal()) return;
+}
+}
+}
+bool handle_signal() {
+string info=get_exception_info();
+if(info==SIGNAL_LOOP) return true;
+if(info!=SIGNAL_MENU) alert("Battle Zone error","An unexpected error occurred: "+info+" ("+get_exception_function()+", line "+get_exception_line()+"). Returning to the main menu.");
+stop_all_audio();
+return false;
+}
+void restart_level() {
+jumping=false;
+ducked=false;
+init_level();
+throw(SIGNAL_LOOP);
+}
+void return_to_menu() {
+throw(SIGNAL_MENU);
+}
+void preload_sounds() {
+// Sounds that the original restarted with stop() and play() get a single voice so they still cut themselves off.
+string[] single={"sounds/macgun.wav","sounds/restore.wav","sounds/storepotion.wav","sounds/bgrunt1.wav","sounds/bgrunt2.wav","sounds/duck.wav","sounds/unduck.wav","sounds/step/lvl10/1.wav","sounds/hit.wav"};
+for(uint i=0; i<single.length(); i++) preload_bank(single[i],1);
+string[] shared={"sounds/sword1.wav","sounds/sword2.wav","sounds/sword3.wav","sounds/gun.wav","sounds/ammo.wav","sounds/grabarmor.ogg","sounds/fake.wav","sounds/oopsy.wav","sounds/evadeGet.wav","sounds/bladeoff.wav","sounds/jump.wav","sounds/newlevel.wav","sounds/idead.wav","sounds/pitdie.z","sounds/dieknife.ogg","sounds/break.wav","sounds/enemytrap.wav","sounds/boulderHit.wav","sounds/motocrash.wav","sounds/firehit.wav","sounds/teleport.wav","sounds/police/policeshot.wav","sounds/money1.wav","sounds/money2.wav"};
+for(uint i=0; i<shared.length(); i++) preload_bank(shared[i],2);
+preload_bank("sounds/enemy/jump.wav",3);
+preload_bank("sounds/enemy/boulderHit.wav",3);
+preload_bank("sounds/police/fire.wav",3);
+preload_banks("sounds/enemy/hitarmor/","*.ogg",1);
+itemsound.load("sounds/item.wav");
+levelend.load("sounds/endoflevel.wav");
+boobysound.load("sounds/booby.wav");
+cough.load("sounds/coughing.wav");
+}
+int main_menu() {
+stop_all_audio();
+load_music("sounds/menumusic.ogg");
+music.play_looped();
+music.volume=-9;
+dynamic_menu main;
+main.add_click_sound("sounds/menuclick.wav");
+main.set_tts_object(voice);
+main.add_item_tts("start the game");
+main.add_item_tts("play in reality mode");
+main.add_item_tts("load last saved game");
+main.add_item_tts("Read instructions");
+main.add_item_tts("Change options");
+main.add_item_tts("exit");
+main.allow_escape=false;
+return main.run_extended("Battle zone main menu. Select an item from the menu",true,1,true);
+}
+void read_instructions() {
+music.volume=-16;
+string text=file_get_contents("user guide.txt");
+if(text=="") {
+speak_interrupt_wait("The user guide could not be found.");
+return;
+}
+voice.speak_interrupt(text);
+while(voice.speaking) {
+if(key_pressed(KEY_SPACE)||key_pressed(KEY_RETURN)) voice.stop();
+wait(5);
+}
+}
+void load_music(const string&in filename) {
+if(music_file==filename&&music.active) return;
+music_file=filename;
+if(!music.load(filename)) music_file="";
+}
+void changeMusic() {
+dynamic_menu musicmenu;
+musicmenu.set_tts_object(voice);
+musicmenu.add_click_sound("sounds/menuclick.wav");
+musicmenu.allow_escape=true;
+musicmenu.add_item_tts("original: dark mark a tark");
+musicmenu.add_item_tts("windows xp error message song metaNights revenge");
+musicmenu.add_item_tts("tech house");
+musicmenu.add_item_tts("techno chase");
+musicmenu.add_item_tts("Orchestral loop 1");
+musicmenu.add_item_tts("tension chase");
+musicmenu.add_item_tts("random music which changes between levels");
+musicmenu.add_item_tts("Turn the music off");
+int result=musicmenu.run_extended("please select the background music you want to use!",true,musictype,true);
+if(result>0) musictype=result;
+}
+void options_menu() {
+int position=1;
+while(true) {
+dynamic_menu options;
+options.set_tts_object(voice);
+options.add_click_sound("sounds/menuclick.wav");
+options.wrap=true;
+options.allow_escape=true;
+options.add_item_tts("Change background music");
+options.add_item_tts("keyboard mode");
+options.add_item_tts("select gender of enemies");
+options.add_item_tts("select sword sound");
+options.add_item_tts("Toggle enemy attack taunt sounds");
+options.add_item_tts("stop all sounds between levels");
+options.add_item_tts("save options");
+int result=options.run_extended("Options menu",true,position,true);
+if(result<=0) return;
+position=result;
+switch(result) {
+case 1:
+changeMusic();
+break;
+case 2:
+isUsingLaptop=!isUsingLaptop;
+speak_interrupt_wait(isUsingLaptop?"laptop":"desktop");
+break;
+case 3:
+genderofenemy();
+break;
+case 4:
+swordplay();
+break;
+case 5:
+enemytaunt=!enemytaunt;
+speak_interrupt_wait(enemytaunt?"on":"off");
+break;
+case 6:
+stopall=!stopall;
+speak_wait(stopall?"on":"off");
+break;
+case 7:
+optsave();
+return;
+}
+}
+}
+void genderofenemy() {
+dynamic_menu menu;
+menu.set_tts_object(voice);
+menu.add_click_sound("sounds/menuclick.wav");
+menu.allow_escape=false;
+menu.add_item_tts("male");
+menu.add_item_tts("female");
+menu.add_item_tts("both");
+enemygender=menu.run_extended("select the gender of enemy you want!",true,1,true);
+}
+void swordplay() {
+dynamic_menu swordmenu;
+swordmenu.set_tts_object(voice);
+swordmenu.add_click_sound("sounds/menuclick.wav");
+swordmenu.allow_escape=false;
+swordmenu.add_item("sounds/sword1.wav");
+swordmenu.add_item("sounds/sword2.wav");
+swordmenu.add_item("sounds/sword3.wav");
+swordmenu.add_item_tts("random");
+swordmenu.wrap=true;
+whichsword=swordmenu.run("Select the sword sound you want",true);
+}
+void chooseDiff() {
+dynamic_menu diffmenu;
+diffmenu.set_tts_object(voice);
+diffmenu.add_item_tts("boring blast");
+diffmenu.add_item_tts("Medium mass murder");
+diffmenu.add_item_tts("Advanced arson");
+diffmenu.add_item_tts("I just wanna die now!");
+diffmenu.allow_escape=false;
+gameDiff=diffmenu.run_extended("Choose your difficulty level!",true,1,true);
+}
+void reset_session_state() {
+iveheardtheconv=false;
+jumping=false;
+ducked=false;
+avoiding=false;
+chavoid=false;
+chitems=false;
+autopiloting=false;
+isAttacking=false;
+isItemFalling=false;
+boobyposition=-1;
+speed_modifier=0;
+fboss.reset();
+clear_boss_fireballs();
+teleportpositions.resize(0);
+}
+void start() {
+music.stop();
+reset_session_state();
+level=1;
+speak_interrupt_wait("level 1");
+levelDesc();
+sound intro;
+intro.load("sounds/introSeq.ogg");
+intro.play();
+evades=0;
+if(reality) {
+lives=1;
+playerhealth=700;
+boobies=10;
+ammo=gameDiff==1?50:gameDiff==2?80:gameDiff==3?100:120;
+}
+else {
+lives=3;
+playerhealth=250;
+boobies=5;
+ammo=gameDiff==1?25:gameDiff==2?40:gameDiff==3?50:60;
+}
+totalpoints=0;
+armor=0;
+boulders=2;
+fireballs=3;
+polices=4;
+numberofblades=1;
+playerpoints=0;
+music.volume=-8;
+potions=0;
+moveinterval=400;
+current_weapon=1;
+levelenemies=10;
+levelendposition=100;
+numberofpits=2;
+playerposition=0;
+while(intro.playing) {
+if(key_pressed(KEY_RETURN)||key_pressed(KEY_SPACE)) break;
+wait(5);
+}
+intro.stop();
+init_level();
+itemfalling.restart();
+changer.restart();
+}
+void start_level_music() {
+if(musictype==8) {
+music.stop();
+return;
+}
+if(musictype==7) {
+music_file="";
+load_music("sounds/music"+random(1,6)+".ogg");
+}
+else load_music("sounds/music"+musictype+".ogg");
+music.volume=temp_volume;
+if(!music.playing) music.play_looped();
+}
+void setup_boss() {
+boss.stop_voice();
+boss.speed=BOSS_SPEED;
+boss.strength=int(33*enemdam);
+boss.pos=80;
+boss.health=int(45*enemhp);
+boss.canBeDamaged=true;
+boss.isDead=false;
+boss.dieseq=0;
+boss.abovePlayer=false;
+boss.shouldPlayStep=false;
+boss.voice_file="sounds/bossvoice.wav";
+boss.fire_file="sounds/gun.wav";
+boss.hitplayer_file="sounds/bosshit1.wav";
+boss.die_file="";
+boss.drop_file="";
+boss.dropwater_file="";
+}
+void setup_police() {
+police.resize(0);
+if(level<12) return;
+police.resize(polices);
+for(uint x=0; x<police.length(); x++) {
+neuter@ p=police[x];
+p.pos=random(10,levelendposition-10);
+p.weaponrange=random(2,4);
+p.speed=random(250,500);
+p.patrollength=random(4,8);
+p.midpatrol=p.pos;
+p.voice.load(random_file("sounds/police/","voice*.*"));
+p.voice.pitch=random(95,103);
+p.update_voice();
+}
+}
+void setup_boulders() {
+boulder.resize(0);
+if(level==1||level==5) return;
+boulder.resize(boulders);
+bool motorbikes=level==2||level==4;
+for(uint x=0; x<boulder.length(); x++) {
+movable_hazard@ b=boulder[x];
+b.canBeDamaged=false;
+b.speed=random(600,900);
+b.speed-=random(30,47)*(level-2);
+b.speed=int(b.speed/enemspd);
+b.pos=random(30,levelendposition-5);
+b.strength=200;
+b.hit_file="";
+if(motorbikes) {
+b.crash_file="sounds/motocrash.wav";
+b.setup("sounds/moto"+random(1,2)+".wav",random(95,104));
+}
+else {
+b.crash_file="sounds/boulderHit.wav";
+b.setup("sounds/rock.wav",random(96,105));
+}
+}
+}
+void setup_fireballs() {
+fireball.resize(0);
+if(level<8) return;
+if(level==8) fireballs=3;
+fireball.resize(fireballs);
+for(uint x=0; x<fireball.length(); x++) {
+movable_hazard@ f=fireball[x];
+f.hit_file="sounds/firehit.wav";
+f.crash_file="";
+f.pos=random(23,levelendposition-20);
+f.canBeDamaged=false;
+f.speed=int(random(200,350)/enemspd);
+f.strength=70;
+f.abovePlayer=true;
+f.setup("sounds/fireBall.wav",random(97,105));
+}
+}
+void setup_pits_and_blades() {
+pit.resize(0);
+blades.resize(0);
+if(level==5) return;
+pit.resize(numberofpits);
+blades.resize(numberofblades);
+if(pit.length()>0) pit[0].reset(random(4,15),true,true,"sounds/pit.wav");
+for(uint x=1; x<pit.length(); x++) {
+pit[x].reset(pit[x-1].position+random(11,levelendposition/numberofpits),true,true,"sounds/pit.wav");
+pit[x].whereitis.pitch=random(95,104);
+if(pit[x].position>levelendposition) pit[x].position=random(94,99);
+}
+for(uint y=0; y<blades.length(); y++) {
+blades[y].reset(random(6,levelendposition-10),false,false,"sounds/blades.wav");
+blades[y].on_interval=int(random(1000,1200)-bladetime);
+for(uint x=0; x<pit.length(); x++) {
+while(abs(pit[x].position-blades[y].position)<=4) pit[x].position=random(12,levelendposition-4);
+}
+}
+}
+void setup_enemies() {
+enemy.resize(0);
+if(level==5) return;
+enemy.resize(levelenemies);
+string step_dir="sounds/enemystep/lvl"+level+"/";
+preload_banks(step_dir,"*.*",4);
+for(uint x=0; x<enemy.length(); x++) {
+enem@ e=enemy[x];
+string base=e.gender==GENDER_FEMALE?"sounds/enemy/female/":"sounds/enemy/";
+e.pos=random(6,levelendposition+5);
+e.hasGottenHit=0;
+e.canBeDamaged=true;
+e.isDead=false;
+e.dieseq=0;
+e.shouldPlayStep=true;
+e.pain_file=random_file(base,"pain*.*");
+e.hitplayer_file=enemytaunt?random_file(base,"hitplayer*.*"):"";
+e.diepit_file=base+"diepit"+random(1,2)+".sound";
+e.die_file=random_file(base,"die*.wav");
+e.voice_file=random_file(base,"voice*.*");
+e.fire_file=random_file("sounds/enemy/weapon/"+e.weapon+"/","*.ogg");
+e.health=random(29,40);
+e.health+=random(0,4)*(level-1);
+e.health=int(e.health*enemhp);
+e.speed=int((random(500,1000)-(random(2,20)*(level-1)))/enemspd);
+e.strength=int((random(4,9)+(random(0,2)*level-1))*enemdam);
+if(e.weapon==WEAPON_GUN) e.strength=int(e.strength*1.25);
+e.dropwater_file="sounds/enemy/dropwater"+random(1,5)+".sound";
+e.drop_file=random_file("sounds/enemy/","drop*.wav");
+string[] files={e.pain_file,e.hitplayer_file,e.diepit_file,e.die_file,e.fire_file,e.drop_file,e.dropwater_file};
+for(uint i=0; i<files.length(); i++) {
+if(files[i]!="") preload_bank(files[i],2);
+}
+e.start_voice();
+}
+}
+void boss_intro() {
+if(iveheardtheconv) return;
+while(music.playing&&music.volume>-50) {
+music.volume=music.volume-0.25;
+wait(40);
+}
+play_skippable("sounds/converse.ogg",false);
+iveheardtheconv=true;
+sound bosssound, boss2;
+bosssound.load("sounds/boss.wav");
+boss2.load("sounds/boss.wav");
+bosssound.pan=-100;
+boss2.pan=100;
+bosssound.play();
+wait(17);
+play_wait(boss2);
+}
+void init_level() {
+initDiffs();
+setup_boss();
+moveinterval=264;
+if(level>=beatengame) win_game();
+dieStopSounds();
+// Level 6 resets the level layout; the original applied these values only after the level was already built.
+if(level==6) {
+teleportpositions.resize(3);
+levelenemies=35;
+levelendposition=225;
+numberofblades=5;
+boulders=5;
+numberofpits=3;
+}
+setup_police();
+if(level==10) {
+pit.resize(0);
+blades.resize(0);
+enemy.resize(0);
+fireball.resize(0);
+boulder.resize(0);
+autopiloting=false;
+step_after_init=false;
+boss2fight();
+return;
+}
+if(level!=5) {
+temp_volume=music.volume;
+start_level_music();
+}
+levelpoints=0;
+timebonuspoints=300+15*level;
+@step_files=list_files("sounds/step/lvl"+level+"/","*.*");
+for(uint i=0; i<step_files.length(); i++) preload_bank(step_files[i],1);
+setup_boulders();
+setup_fireballs();
+setup_pits_and_blades();
+setup_enemies();
+if(level==5) {
+boss_intro();
+if(musictype!=8) {
+load_music("sounds/bossmusic.ogg");
+music.volume=temp_volume;
+music.play_looped();
+}
+boss.start_voice();
+}
+if(level>6) teleportpositions.resize(teleportpositions.length()+2);
+for(uint x=0; x<teleportpositions.length(); x++) teleportpositions[x]=random(3,levelendposition-2);
+if(level!=5) levelend.play_looped();
+if(ambience.load("sounds/amb_lvl"+level+".ogg")) ambience.play_looped();
+leveltimer.restart();
+positions();
+if(boobyposition!=-1) boobysound.play_looped();
+if(step_after_init) {
+step_after_init=false;
+play_step();
+}
+}
+void win_game() {
+speak_wait("yay! You beat the game. New levels are going to be added soon! Oh, I forgot to tell you something! Your score was "+totalpoints);
+return_to_menu();
+}
+void dieStopSounds() {
+banks_stop_all();
+cough.stop();
+if(stopall) music.stop();
+boss.stop_voice();
+boobysound.stop();
+itemsound.stop();
+itemsound.pitch=100;
+isItemFalling=false;
+ambience.stop();
+for(uint x=0; x<police.length(); x++) police[x].voice.stop();
+for(uint x=0; x<fireball.length(); x++) fireball[x].voice.stop();
+for(uint x=0; x<enemy.length(); x++) {
+enemy[x].stop_voice();
+enemy[x].dieseq=0;
+}
+for(uint x=0; x<pit.length(); x++) pit[x].whereitis.stop();
+for(uint x=0; x<blades.length(); x++) blades[x].whereitis.stop();
+for(uint x=0; x<boulder.length(); x++) boulder[x].voice.stop();
+levelend.stop();
+}
+void stop_all_audio() {
+// Leaving from the pause menu or the exit prompt unwinds before those timers were resumed.
+timer@[]@ timers=world_timers();
+for(uint x=0; x<timers.length(); x++) timers[x].resume();
+voice.stop();
+dieStopSounds();
+music.stop();
+fboss.field.stop();
+clear_boss_fireballs();
+enemy.resize(0);
+pit.resize(0);
+blades.resize(0);
+boulder.resize(0);
+fireball.resize(0);
+police.resize(0);
+game_paused=false;
+}
+// Every way of dying used to have its own copy of this sequence.
+void lose_life(const string&in death_sound, const string&in game_over_sound, bool clear_booby=false) {
+dieStopSounds();
+play_wait(play_stationary(death_sound));
+lives--;
+if(lives<=0) {
+music.stop();
+play_skippable(game_over_sound);
+return_to_menu();
+}
+speak_interrupt_wait("you lost a life!");
+speak_wait("level "+level);
+levelDesc();
+playerhealth=250;
+playerposition=0;
+if(clear_booby) boobyposition=-1;
+restart_level();
+}
+void check_health() {
+if(playerhealth<=0) lose_life("sounds/idead.wav","sounds/health0conv.ogg");
+}
+void write_cheats_file() {
+if(totalpoints<=20000||file_exists("cheats.txt")) return;
+file_put_contents("cheats.txt","cheats for Battle zone! \r\n To activate a cheat, just type the command into the game. They work at most times.\r\nHold down delete and press z: gives you extra 250 armor\r\nAlt+backslash: evade blades forever\r\nControl+f9: skip this level and go on to the next\r\nhold down space and press 9: give you a whole whole whole whole whole lot of ammo!\r\nHold down f4 and press enter: give you 250 extra lives!\r\nHold down enter and press x: give you 500 more potions!\r\nHold down u, then hold down space, and then press left shift: give you 500 extra booby traps!\r\nPress Ctrl+Shift+I: Each item gets automatically caught for you!");
+speak_wait("For gaining over 20000 points in the game, you have just received a cheats file! It can be found in your battle zone directory.");
+}
+void complete_level() {
+itemfalling.pause();
+changer.pause();
+leveltimer.pause();
+play_wait(play_stationary("sounds/newlevel.wav"));
+if(stopall) dieStopSounds();
+leveltimer.resume();
+changer.resume();
+itemfalling.resume();
+timebonuspoints-=leveltimer.elapsed/1000;
+levelpoints+=int((level*200)*pointmult);
+levelpoints+=timebonuspoints;
+totalpoints+=levelpoints;
+levelend.volume=-10;
+speak_wait("You spent "+(leveltimer.elapsed/1000)+" seconds on this level, resulting in a time bonus of: "+timebonuspoints);
+speak_interrupt_wait("Score for this level was "+levelpoints+". You now have "+totalpoints+" points total.");
+write_cheats_file();
+if(level>=8) fireballs+=2;
+level++;
+voice.speak("level "+level);
+levelDesc();
+playerposition=0;
+step_after_init=true;
+levelendposition+=25;
+if(level>2) boulders+=1;
+levelenemies+=5;
+if(level>=12) polices+=2;
+if(level%2==0) numberofpits++;
+numberofblades++;
+restart_level();
+}
+void skip_level() {
+level++;
+totalpoints+=levelpoints;
+playerposition=0;
+if(level>2) boulders+=1;
+levelendposition+=25;
+levelenemies+=5;
+if(level%2==0) numberofpits++;
+numberofblades++;
+if(level>=8) fireballs+=2;
+restart_level();
+}
+void beat_boss() {
+boss.die();
+speak_interrupt_wait("you beat the boss!");
+play_wait(play_stationary("sounds/newlevel.wav"));
+if(stopall) dieStopSounds();
+playerposition=0;
+levelpoints+=int(5000*pointmult);
+levelpoints+=int(200*level*pointmult);
+level++;
+timebonuspoints-=leveltimer.elapsed/1000;
+levelpoints+=timebonuspoints;
+levelend.volume=-10;
+speak_wait("You spent "+(leveltimer.elapsed/1000)+" seconds on this level, resulting in a time bonus of: "+timebonuspoints);
+totalpoints+=levelpoints;
+voice.speak_interrupt("Score for this level was "+levelpoints+". You now have "+totalpoints+" points total.");
+speak_wait("level 6");
+levelDesc();
+restart_level();
+}
+void move_boulders() {
+for(uint x=0; x<boulder.length(); x++) {
+if(playerposition>boulder[x].pos-25) boulder[x].moveControl(1);
+}
+}
+void move_all_boulders() {
+for(uint x=0; x<boulder.length(); x++) boulder[x].moveControl(1);
+}
+void move_fireballs(bool near_only) {
+if(level<8) return;
+for(uint x=0; x<fireball.length(); x++) {
+if(!near_only||playerposition>=fireball[x].pos-35) fireball[x].moveControl(1);
+}
+}
+void move_enemies() {
+for(uint x=0; x<enemy.length(); x++) {
+if(!enemy[x].isDead&&abs(playerposition-enemy[x].pos)<15) enemy[x].move();
+}
+}
+void update_enemy_deaths() {
+for(uint x=0; x<enemy.length(); x++) enemy[x].update_death();
+}
+void work_blades() {
+for(uint x=0; x<blades.length(); x++) blades[x].workIt();
+}
+void patrol_police(bool near_only) {
+for(uint x=0; x<police.length(); x++) {
+if(!near_only||(playerposition>=police[x].pos-25&&playerposition<police[x].pos+25)) police[x].patrolMove();
+}
+}
+void update_falling_item() {
+if(isItemFalling&&changer.elapsed>=itemtime) {
+changer.restart();
+itemsound.pitch=itemsound.pitch/1.011;
+}
+if(isItemFalling&&itemsound.pitch<=50) {
+itemsound.stop();
+itemsound.pitch=100;
+isItemFalling=false;
+play_stationary("sounds/break.wav",100,0,item_lane*100);
+}
+}
+// Lane -1 is left, 0 is center and 1 is right. held selects key_down (normal play) or key_pressed (while jumping).
+void check_catch_keys(bool held) {
+if(!isItemFalling) return;
+int left=isUsingLaptop?KEY_TAB:KEY_F1;
+int center=isUsingLaptop?KEY_Y:KEY_F6;
+int right=isUsingLaptop?KEY_BACKSLASH:KEY_F12;
+if((held?key_down(left):key_pressed(left))&&item_lane==-1) catch_item();
+else if((held?key_down(center):key_pressed(center))&&item_lane==0) catch_item();
+else if((held?key_down(right):key_pressed(right))&&item_lane==1) catch_item();
+}
+bool ctrl_down() {
+return key_down(KEY_LCTRL)||key_down(KEY_RCTRL);
+}
+bool alt_down() {
+return key_down(KEY_LALT)||key_down(KEY_RALT);
+}
+void keys() {
+while(true) {
+if(key_down(KEY_U)&&key_down(KEY_SPACE)&&key_pressed(KEY_LSHIFT)) boobies+=500;
+if(key_down(KEY_RETURN)&&key_pressed(KEY_X)) {
+play_stationary("sounds/storepotion.wav");
+potions+=500;
+}
+if(key_down(KEY_LCTRL)&&key_down(KEY_LSHIFT)&&key_pressed(KEY_I)) {
+chitems=true;
+play_stationary("sounds/hit.wav");
+}
+update_falling_item();
+check_catch_keys(true);
+if(level>=12) patrol_police(true);
+if(key_down(KEY_LALT)&&key_pressed(KEY_S)) savegame();
+if(key_down(KEY_LSHIFT)&&key_down(KEY_RALT)&&key_pressed(KEY_SPACE)) autopilotStart();
+if(key_pressed(KEY_F8)) pause();
+if(key_pressed(KEY_END)||key_pressed(KEY_NUMPAD_3)) ambience.volume=clamp_volume(ambience.volume-2);
+if(key_pressed(KEY_HOME)||key_pressed(KEY_NUMPAD_9)) ambience.volume=clamp_volume(ambience.volume+2);
+if(key_down(KEY_F4)&&key_pressed(KEY_RETURN)) {
+lives+=250;
+play_stationary("sounds/hit.wav");
+}
+if(playerhealth<=80) {
+if(!cough.playing) cough.play_looped();
+moveinterval=275+(25*((80-playerhealth)/5));
+cough.volume=clamp_volume(-20+((80-playerhealth)/5));
+}
+else if(cough.playing) cough.stop();
+if(key_down(KEY_SPACE)&&key_pressed(KEY_9)) {
+ammo+=3000000;
+play_stationary("sounds/ammo.wav");
+}
+if(level!=5&&itemfalling.elapsed>=5000) {
+itemfalling.restart();
+if(random(1,2)==1) items();
+}
+if(key_pressed(KEY_V)) voice.speak_interrupt(avoiding?"yes":"no");
+if(key_pressed(KEY_E)) {
+if(ctrl_down()) voice.speak_interrupt(evades+" blade protectors");
+else if(!avoiding) useevadeblades();
+}
+if(key_down(KEY_LALT)&&key_pressed(KEY_G)) totalpoints+=35000;
+move_fireballs(true);
+if(level!=5) {
+work_blades();
+move_enemies();
+update_enemy_deaths();
+move_boulders();
+}
+if(ctrl_down()&&key_pressed(KEY_S)&&level>3) {
+itemfalling.pause();
+leveltimer.pause();
+shop();
+itemfalling.resume();
+leveltimer.resume();
+}
+if(key_down(KEY_DELETE)&&key_pressed(KEY_Z)) {
+play_stationary("sounds/grabarmor.ogg");
+armor+=250;
+}
+if(level==5) boss.move();
+if(key_pressed(KEY_DOWN)) duck();
+if(key_down(KEY_LALT)&&key_pressed(KEY_BACKSLASH)) {
+avoiding=true;
+play_stationary("sounds/hit.wav");
+chavoid=true;
+}
+if(key_pressed(KEY_1)) weapon(1);
+if(key_pressed(KEY_2)) weapon(2);
+if(key_pressed(KEY_3)) weapon(3);
+if(key_pressed(KEY_4)&&level!=5) weapon(4);
+if(key_pressed(KEY_B)) voice.speak_interrupt(boobies+" booby traps");
+if(key_pressed(KEY_F3)) {
+itemfalling.pause();
+changer.pause();
+leveltimer.pause();
+learngamesounds();
+itemfalling.resume();
+changer.resume();
+leveltimer.resume();
+}
+if(key_pressed(KEY_L)) voice.speak_interrupt(lives+" lives");
+if(key_down(KEY_LCTRL)&&key_pressed(KEY_F9)) skip_level();
+if(key_down(KEY_PAGEUP)||key_down(KEY_NUMPAD_9)) {
+music.volume=clamp_volume(music.volume+0.5);
+wait(25);
+}
+if((key_down(KEY_PAGEDOWN)||key_down(KEY_NUMPAD_3))&&music.volume>=-65) {
+music.volume=clamp_volume(music.volume-0.5);
+wait(25);
+}
+if(key_pressed(KEY_S)&&!ctrl_down()&&!alt_down()) voice.speak_interrupt(levelpoints+"points");
+if(key_pressed(KEY_T)) voice.speak_interrupt((totalpoints+levelpoints)+" points");
+if(key_pressed(KEY_P)) {
+if(ctrl_down()) voice.speak_interrupt(potions+" potions");
+else usepotion();
+}
+if(key_pressed(KEY_RSHIFT)) {
+if(moveinterval==400) {
+voice.speak_interrupt("running");
+moveinterval=275;
+}
+else {
+voice.speak_interrupt("walking");
+moveinterval=400;
+}
+}
+if(key_pressed(KEY_H)) voice.speak_interrupt("health: "+playerhealth+". Armor: "+armor);
+if(key_pressed(KEY_UP)&&intheair.elapsed>1000) jumpup();
+if(key_pressed(KEY_A)) voice.speak_interrupt(ammo+" ammo");
+if(key_down(KEY_RIGHT)) move(1);
+if(key_down(KEY_LEFT)&&playerposition>0) move(2);
+if(key_down(KEY_SPACE)&&current_weapon==4) shootsword();
+if(key_pressed(KEY_SPACE)) shootsword();
+if(key_pressed(KEY_ESCAPE)) confirm_exit();
+check_health();
+wait(5);
+}
+}
+void confirm_exit() {
+voice.speak_interrupt("do you want to exit? Press enter to exit, or space to go back to the game");
+leveltimer.pause();
+itemfalling.pause();
+while(true) {
+if(key_pressed(KEY_RETURN)) return_to_menu();
+if(key_pressed(KEY_SPACE)) break;
+wait(5);
+}
+voice.stop();
+itemfalling.resume();
+leveltimer.resume();
+}
+void duck() {
+play_stationary("sounds/duck.wav");
+ducktimer.restart();
+ducked=true;
+while(true) {
+if(level>=12) patrol_police(false);
+work_blades();
+move_enemies();
+move_all_boulders();
+move_fireballs(false);
+if(key_pressed(KEY_UP)) {
+jumpup();
+levelpoints-=400;
+}
+if(key_down(KEY_SPACE)&&current_weapon==4) shootsword();
+if(isItemFalling&&changer.elapsed>=itemtime) {
+changer.restart();
+itemsound.pitch=itemsound.pitch/1.011;
+if(itemsound.pitch<=50) {
+play_stationary("sounds/break.wav",100,0,item_lane*100);
+itemsound.stop();
+itemsound.pitch=100;
+isItemFalling=false;
+}
+}
+if(key_pressed(KEY_SPACE)) shootsword();
+if(ducktimer.elapsed>=2000) {
+play_stationary("sounds/unduck.wav");
+ducked=false;
+return;
+}
+wait(5);
+}
+}
+void play_step() {
+if(step_files.length()==0) return;
+play_stationary(step_files[random(0,step_files.length()-1)]);
+}
+void move(int dir) {
+if(movetimer.elapsed<moveinterval) return;
+movetimer.restart();
+if(dir==1) playerposition++;
+else if(dir==2) playerposition--;
+if(!jumping) play_step();
+positions();
+if(!jumping) checkMove();
+}
+void positions() {
+if(level==10) {
+positionBonus2();
+return;
+}
+if(level==5) boss.update_voice();
+else {
+for(uint x=0; x<fireball.length(); x++) fireball[x].update_voice();
+for(uint x=0; x<police.length(); x++) police[x].update_voice();
+position_sound_1d(levelend,playerposition,levelendposition,4,2);
+for(uint x=0; x<boulder.length(); x++) boulder[x].update_voice();
+for(uint x=0; x<blades.length(); x++) blades[x].update_sound();
+for(uint x=0; x<pit.length(); x++) pit[x].update_sound();
+for(uint x=0; x<enemy.length(); x++) enemy[x].update_voice();
+}
+if(boobyposition!=-1) position_sound_1d(boobysound,playerposition,boobyposition,4,2);
+banks_update_listener();
+}
+void play_sword_sound() {
+play_stationary("sounds/sword"+(whichsword>=1&&whichsword<=3?whichsword:random(1,3))+".wav");
+}
+void place_booby() {
+boobyposition=playerposition+2;
+boobysound.play_looped();
+positions();
+}
+void shoot_boss() {
+if(current_weapon==1) {
+play_sword_sound();
+if(abs(boss.pos-playerposition)<=2) {
+play_stationary("sounds/bgrunt"+random(1,2)+".wav",random(96,103));
+boss.health-=2;
+}
+}
+if(current_weapon==3) place_booby();
+// The original had this gun code in a branch that could never run on the boss level.
+if(current_weapon==2&&ammo>0) {
+play_stationary("sounds/gun.wav");
+ammo--;
+if(boss.pos<=playerposition+5&&boss.pos>playerposition-5) {
+boss.health-=5;
+boss.retreat();
+}
+}
+if(boss.health<=0) beat_boss();
+}
+void shootsword() {
+if(level==5) {
+shoot_boss();
+return;
+}
+if(current_weapon==1) {
+play_sword_sound();
+for(uint x=0; x<enemy.length(); x++) {
+enem@ e=enemy[x];
+if(e.pos<=playerposition+swordrange&&e.pos>=playerposition-swordrange) {
+e.hurt_sound(2);
+e.health-=5;
+if(gameDiff>2) e.retreat(random(-2,3));
+if(e.health<=0) {
+e.die();
+isAttacking=false;
+levelpoints+=int(75*pointmult);
+}
+}
+}
+return;
+}
+if(current_weapon==2&&ammo>0) {
+play_stationary("sounds/gun.wav");
+ammo--;
+if(enemy.length()>0) {
+for(int x=0; x<13; x++) {
+enem@ e=enemy[random(0,enemy.length()-1)];
+if(e.pos<=playerposition+gunrange&&e.pos>playerposition-gunrange) {
+e.die();
+isAttacking=false;
+levelpoints+=45;
+break;
+}
+}
+}
+}
+if(current_weapon==3&&boobyposition==-1&&boobies>0) {
+boobies--;
+place_booby();
+}
+if(current_weapon==4&&ammo>0&&machineguntimer.elapsed>90) {
+machineguntimer.restart();
+play_stationary("sounds/macgun.wav");
+ammo--;
+for(uint y=0; y<enemy.length(); y++) {
+enem@ e=enemy[y];
+if(e.pos<=playerposition+gunrange&&e.pos>playerposition-gunrange) {
+e.health-=8;
+e.hurt_sound(1.1);
+if(e.health<=0) {
+e.die();
+levelpoints+=10;
+}
+}
+}
+}
+}
+void checkMove() {
+if(level>=6) {
+for(uint x=0; x<teleportpositions.length(); x++) {
+if(playerposition==teleportpositions[x]) enemyTeleport();
+}
+}
+for(uint x=0; x<pit.length(); x++) {
+if(abs(playerposition-pit[x].position)<=1&&pit[x].isOn&&!jumping) lose_life("sounds/pitdie.z","sounds/pitdieconv.ogg");
+}
+if(playerposition==levelendposition&&level!=5) complete_level();
+if(playerposition==boobyposition) {
+boobysound.volume=-13;
+lose_life("sounds/oopsy.wav","sounds/boobydie.ogg",true);
+}
+}
+void jumpup() {
+bool usingblades=chavoid||avoiding;
+play_stationary("sounds/jump.wav");
+intheair.restart();
+jumping=true;
+while(true) {
+if(key_pressed(KEY_F8)) pause();
+update_falling_item();
+check_catch_keys(false);
+move_fireballs(false);
+for(uint x=0; x<blades.length(); x++) {
+if(playerposition==blades[x].position) {
+if(usingblades&&!chavoid) {
+play_stationary("sounds/bladeoff.wav");
+avoiding=false;
+}
+if(!usingblades) lose_life("sounds/dieknife.ogg","sounds/bladedie.ogg");
+}
+blades[x].workIt();
+}
+if(key_pressed(KEY_RIGHT)) {
+playerposition++;
+positions();
+}
+if(key_pressed(KEY_LEFT)&&playerposition>=1) {
+playerposition--;
+positions();
+}
+update_enemy_deaths();
+if(intheair.elapsed>=1000) {
+land();
+return;
+}
+move_all_boulders();
+if(playerposition==levelendposition&&level!=5) complete_level();
+wait(7);
+}
+}
+void land() {
+play_step();
+jumping=false;
+checkMove();
+}
+void weapon(int whichWeapon) {
+current_weapon=whichWeapon;
+switch(current_weapon) {
+case 1:
+voice.speak_interrupt("sword!");
+break;
+case 2:
+voice.speak_interrupt("gun!");
+break;
+case 3:
+voice.speak_interrupt("booby traps!");
+break;
+case 4:
+voice.speak_interrupt("machine gun!");
+break;
+}
+}
+void items() {
+itemfalling.restart();
+isItemFalling=true;
+item_lane=random(-1,1);
+itemsound.pan=item_lane*100;
+if(chitems) catch_item();
+else if(!itemsound.playing) itemsound.play_looped();
+}
+void catch_item() {
+itemfalling.restart();
+if(!isItemFalling) return;
+isItemFalling=false;
+switch(gameDiff) {
+case 1:
+levelpoints+=50;
+break;
+case 2:
+levelpoints+=75;
+break;
+case 3:
+levelpoints+=100;
+break;
+case 4:
+levelpoints+=120;
+break;
+}
+itemsound.stop();
+itemsound.pitch=100;
+int checkout=random(1,22);
+// In reality mode extra lives are replaced by other items.
+if(reality) {
+if(checkout==7) checkout=1;
+else if(checkout==13) checkout=6;
+else if(checkout==15) checkout=20;
+else if(checkout==18) checkout=2;
+}
+switch(checkout) {
+case 1:
+case 8:
+case 19:
+play_stationary("sounds/storepotion.wav");
+potions++;
+break;
+case 2:
+case 9:
+case 22:
+ammo+=15+(5*(gameDiff-1));
+play_stationary("sounds/ammo.wav");
+break;
+case 20:
+case 21:
+play_stationary("sounds/fake.wav");
+break;
+case 3:
+case 10:
+voice.speak_interrupt("extra points!");
+levelpoints+=100+(25*(gameDiff-1));
+break;
+case 4:
+case 14:
+play_stationary("sounds/evadeGet.wav");
+evades++;
+break;
+case 5:
+case 11:
+boobies+=3+(4*(gameDiff-1));
+voice.speak_interrupt("booby traps!");
+break;
+case 6:
+case 12:
+case 16:
+case 17:
+play_stationary("sounds/grabarmor.ogg");
+armor++;
+break;
+case 7:
+case 13:
+case 15:
+case 18:
+voice.speak_interrupt("extra life!");
+lives++;
+break;
+}
+}
+void usepotion() {
+if(potions<=0) return;
+potions--;
+play_stationary("sounds/restore.wav");
+playerhealth+=random(70,120);
+if(playerhealth>80) moveinterval=275;
+}
+void enemyTeleport() {
+play_stationary("sounds/teleport.wav");
+for(uint x=0; x<blades.length(); x++) blades[x].interval.pause();
+wait(1000);
+for(uint x=0; x<blades.length(); x++) blades[x].interval.resume();
+for(int x=0; x<random(5,level+1)&&x<int(enemy.length()); x++) {
+enem@ e=enemy[x];
+e.pos=random(playerposition-10,playerposition+10);
+e.health=random(34,48);
+e.isDead=false;
+e.dieseq=0;
+e.start_voice();
+}
+}
+void levelDesc() {
+switch(level) {
+case 1:
+speak_wait("Getting out of the lab");
+break;
+case 2:
+speak_wait("scenes from country, I mean city, life");
+break;
+case 3:
+speak_wait("The water of death");
+break;
+case 4:
+speak_wait("Street know how");
+break;
+case 6:
+speak_wait("Forest excursions");
+break;
+case 7:
+speak_wait("rumbles in the dark");
+break;
+case 8:
+speak_wait("A winter wonder land, full of enemies ...");
+break;
+case 9:
+speak_wait("The Vile River");
+break;
+case 11:
+speak_wait("Cave of violence");
+break;
+case 12:
+speak_wait("Danger on the road");
+break;
+case 13:
+speak_wait("caught in the storm!");
+break;
+}
+}
+// Keys 1 to 9 buy that many, 0 buys 10.
+int read_quantity() {
+const int[] number_keys={KEY_1,KEY_2,KEY_3,KEY_4,KEY_5,KEY_6,KEY_7,KEY_8,KEY_9,KEY_0};
+while(true) {
+for(uint k=0; k<number_keys.length(); k++) {
+if(key_pressed(number_keys[k])) return k+1;
+}
+wait(10);
+}
+return 0;
+}
+void shop() {
+dynamic_menu shopmenu;
+shopmenu.set_tts_object(voice);
+shopmenu.add_item_tts("buy extra lives, 4000 points per life");
+shopmenu.add_item_tts("Buy potions, 1000 points per potion");
+shopmenu.add_item_tts("buy ammo, 900 points for each pack of 30 ammo");
+shopmenu.add_item_tts("buy booby traps, 1200 points for each set of 5 booby traps");
+shopmenu.add_item_tts("buy armor, 800 points for each armor");
+shopmenu.add_item_tts("buy evade blades items, 1500 points per item");
+shopmenu.allow_escape=true;
+shopmenu.wrap=true;
+int result=shopmenu.run("Welcome to the battle zone shop! You have "+totalpoints+" points that you can give me! Select an item you wish to buy!",true);
+if(result<=0) return;
+string[] names={"lives","potions","ammo packs","booby trap sets","armor ratings","Blade protectors"};
+int[] costs={4000,1000,900,1200,800,1500};
+string name=names[result-1];
+int cost=costs[result-1];
+voice.speak_interrupt("How much of the item do you want to buy?");
+int buy=read_quantity();
+int price=cost*buy;
+voice.speak_interrupt("so. You want to buy "+buy+" "+name+". I hope you have "+price+" points to give me, because that's how much it will cost. You still want to buy it?");
+while(true) {
+if(key_pressed(KEY_N)) return;
+if(key_pressed(KEY_Y)) break;
+wait(5);
+}
+if(totalpoints<price) {
+voice.speak_interrupt("What do you think you are doing? Are you trying to cheat the shopkeeper? Well, you don't have enough points to buy stuff. Sorry man, come back later, and don't cheap me next time!");
+return;
+}
+string cash="sounds/money"+random(1,2)+".wav";
+play_wait(play_stationary(cash));
+voice.stop();
+totalpoints-=price;
+switch(result) {
+case 1:
+if(!reality) lives+=buy;
+else {
+speak_interrupt_wait("oh wait, you're playing in reality mode. I'm sorry, but we're sold out on extra lives. Here's your money bac.");
+play_wait(play_stationary(cash));
+totalpoints+=price;
+}
+break;
+case 2:
+potions+=buy;
+play_stationary("sounds/storepotion.wav");
+break;
+case 3:
+ammo+=30*buy;
+play_stationary("sounds/ammo.wav");
+break;
+case 4:
+boobies+=5*buy;
+break;
+case 5:
+armor+=buy;
+break;
+case 6:
+evades+=buy;
+break;
+}
+}
+void useevadeblades() {
+if(evades<=0) {
+voice.speak_interrupt("you don't have any more evade blade items!");
+return;
+}
+avoiding=true;
+evades--;
+}
+// Collects every world sound so pausing can freeze exactly what was playing and resume it afterwards.
+void collect_world_sounds(sound@[]@ list) {
+sound@[] fixed={music,ambience,itemsound,levelend,boobysound,cough,boss.voice,fboss.field};
+for(uint x=0; x<fixed.length(); x++) list.insert_last(fixed[x]);
+for(uint x=0; x<enemy.length(); x++) list.insert_last(enemy[x].voice);
+for(uint x=0; x<pit.length(); x++) list.insert_last(pit[x].whereitis);
+for(uint x=0; x<blades.length(); x++) list.insert_last(blades[x].whereitis);
+for(uint x=0; x<boulder.length(); x++) list.insert_last(boulder[x].voice);
+for(uint x=0; x<fireball.length(); x++) list.insert_last(fireball[x].voice);
+for(uint x=0; x<police.length(); x++) list.insert_last(police[x].voice);
+for(uint x=0; x<boss_fireball.length(); x++) list.insert_last(boss_fireball[x].voice);
+}
+timer@[]@ world_timers() {
+timer@[] list={intheair,leveltimer,changer,itemfalling,movetimer,machineguntimer,ducktimer,fboss.spawnBetween,boss.movetimer};
+for(uint x=0; x<enemy.length(); x++) list.insert_last(enemy[x].movetimer);
+for(uint x=0; x<blades.length(); x++) list.insert_last(blades[x].interval);
+for(uint x=0; x<boulder.length(); x++) list.insert_last(boulder[x].movetimer);
+for(uint x=0; x<fireball.length(); x++) list.insert_last(fireball[x].movetimer);
+for(uint x=0; x<police.length(); x++) list.insert_last(police[x].movetimer);
+for(uint x=0; x<boss_fireball.length(); x++) list.insert_last(boss_fireball[x].movetimer);
+return list;
+}
+void pause() {
+game_paused=true;
+sound paus;
+paus.load("sounds/pausing.wav");
+paus.play_looped();
+sound@[] all;
+collect_world_sounds(all);
+sound@[] held;
+bool[] held_looping;
+for(uint x=0; x<all.length(); x++) {
+if(all[x].playing) {
+held.insert_last(all[x]);
+held_looping.insert_last(all[x].looping);
+all[x].pause();
+}
+}
+banks_pause_all();
+timer@[]@ timers=world_timers();
+bool[] was_running;
+for(uint x=0; x<timers.length(); x++) {
+was_running.insert_last(!timers[x].paused);
+timers[x].pause();
+}
+while(true) {
+if(key_pressed(KEY_ESCAPE)) {
+voice.speak_interrupt("do you want to exit? Press enter to exit, or space to return to the game");
+while(true) {
+if(key_pressed(KEY_RETURN)) {
+paus.stop();
+return_to_menu();
+}
+if(key_pressed(KEY_SPACE)) {
+voice.stop();
+break;
+}
+wait(5);
+}
+}
+if(key_pressed(KEY_T)) voice.speak_interrupt(number_to_words(totalpoints+levelpoints,true)+" points");
+if(key_pressed(KEY_A)) voice.speak_interrupt(ammo+" ammo");
+if(key_pressed(KEY_B)) voice.speak_interrupt(boobies+" traps");
+if(ctrl_down()&&key_pressed(KEY_P)) voice.speak_interrupt(potions+" potions");
+if(key_pressed(KEY_H)) voice.speak_interrupt("health "+playerhealth+", armor "+armor);
+if(key_pressed(KEY_TAB)) voice.speak_interrupt("level"+level);
+if(key_pressed(KEY_SPACE)) {
+if(paus.playing) paus.pause();
+else paus.play_looped();
+}
+if(key_pressed(KEY_L)) voice.speak_interrupt(lives+" lives");
+if(key_pressed(KEY_F8)) break;
+wait(5);
+}
+paus.close();
+game_paused=false;
+for(uint x=0; x<held.length(); x++) {
+if(held_looping[x]) held[x].play_looped();
+else held[x].play();
+}
+banks_resume_all();
+for(uint x=0; x<timers.length(); x++) {
+if(was_running[x]) timers[x].resume();
+}
+}
+string save_line(const string&in key, double value) {
+return key+"="+value+"\r\n";
+}
+void savegame() {
+string data="version=2\r\n";
+data+=save_line("level",level);
+data+=save_line("evades",evades);
+data+=save_line("potions",potions);
+data+=save_line("ammo",ammo);
+data+=save_line("levelenemies",levelenemies);
+data+=save_line("numberofpits",numberofpits);
+data+=save_line("numberofblades",numberofblades);
+data+=save_line("boulders",boulders);
+data+=save_line("fireballs",fireballs);
+data+=save_line("polices",polices);
+data+=save_line("teleports",teleportpositions.length());
+data+=save_line("boobies",boobies);
+data+=save_line("lives",lives);
+data+=save_line("playerhealth",playerhealth);
+data+=save_line("weapon",current_weapon);
+data+=save_line("difficulty",gameDiff);
+data+=save_line("totalpoints",totalpoints);
+data+=save_line("levelpoints",levelpoints);
+data+=save_line("armor",armor);
+data+=save_line("avoiding",avoiding?1:0);
+data+=save_line("levelendposition",levelendposition);
+data+=save_line("reality",reality?1:0);
+data+=save_line("heardconversation",iveheardtheconv?1:0);
+if(!file_put_contents(SAVE_FILE,data)) {
+speak_interrupt_wait("The game could not be saved!");
+return;
+}
+speak_wait("Your game has been saved!");
+}
+double save_value(dictionary@ values, const string&in key) {
+double result=0;
+values.get(key,result);
+return result;
+}
+int save_int(dictionary@ values, const string&in key) {
+return int(save_value(values,key));
+}
+bool loadgame() {
+if(!file_exists(SAVE_FILE)) {
+speak_interrupt_wait("It seems that the save file was not found. Save a game and try again.");
+return false;
+}
+dictionary values;
+string[]@ lines=file_get_contents(SAVE_FILE).split("\n");
+for(uint x=0; x<lines.length(); x++) {
+string line=lines[x].trim_whitespace();
+int eq=line.find_first("=");
+if(eq>0) values.set(line.substr(0,eq),parse_double(line.substr(eq+1)));
+}
+string[] required={"version","level","evades","potions","ammo","levelenemies","numberofpits","numberofblades","boulders","fireballs","polices","teleports","boobies","lives","playerhealth","weapon","difficulty","totalpoints","levelpoints","armor","avoiding","levelendposition","reality"};
+for(uint x=0; x<required.length(); x++) {
+if(!values.exists(required[x])) {
+speak_interrupt_wait("The save file is damaged or comes from an older version of the game, and can't be loaded.");
+return false;
+}
+}
+reset_session_state();
+level=save_int(values,"level");
+evades=save_int(values,"evades");
+potions=save_int(values,"potions");
+levelenemies=save_int(values,"levelenemies");
+numberofpits=save_int(values,"numberofpits");
+numberofblades=save_int(values,"numberofblades");
+boulders=save_int(values,"boulders");
+fireballs=save_int(values,"fireballs");
+polices=save_int(values,"polices");
+teleportpositions.resize(save_int(values,"teleports"));
+boobies=save_int(values,"boobies");
+lives=save_int(values,"lives");
+playerhealth=save_int(values,"playerhealth");
+current_weapon=save_int(values,"weapon");
+gameDiff=save_int(values,"difficulty");
+armor=save_value(values,"armor");
+avoiding=save_int(values,"avoiding")==1;
+levelendposition=save_int(values,"levelendposition");
+reality=save_int(values,"reality")==1;
+iveheardtheconv=save_int(values,"heardconversation")==1;
+if(gameDiff<1||gameDiff>4) gameDiff=1;
+if(current_weapon<1||current_weapon>4) current_weapon=1;
+playerposition=0;
+moveinterval=400;
+music.stop();
+music.volume=-8;
+init_level();
+totalpoints=save_int(values,"totalpoints");
+levelpoints=save_int(values,"levelpoints");
+ammo=save_int(values,"ammo");
+itemfalling.restart();
+changer.restart();
+return true;
+}
+bool load_options() {
+if(!file_exists(OPTIONS_FILE)) return false;
+string[]@ parts=file_get_contents(OPTIONS_FILE).trim_whitespace().split(" ");
+if(parts.length()<6) return false;
+int mt=parse_int(parts[0]);
+if(mt>=1&&mt<=8) musictype=mt;
+int ws=parse_int(parts[1]);
+if(ws>=1&&ws<=4) whichsword=ws;
+isUsingLaptop=parts[2]=="1";
+stopall=parts[3]=="1";
+enemytaunt=parts[4]=="1";
+int eg=parse_int(parts[5]);
+if(eg>=1&&eg<=3) enemygender=eg;
+return true;
+}
+void optsave() {
+string data=musictype+" "+whichsword+" "+(isUsingLaptop?"1":"0")+" "+(stopall?"1":"0")+" "+(enemytaunt?"1":"0")+" "+enemygender;
+if(file_put_contents(OPTIONS_FILE,data)) speak_interrupt_wait("options were saved!");
+else speak_interrupt_wait("The options could not be saved!");
+}

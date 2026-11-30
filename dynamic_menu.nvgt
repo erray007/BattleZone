@@ -1,0 +1,114 @@
+/*
+Dynamic menu, ported from the BGT dynamic_menu include extended with a click sound.
+Items are either sound files or text spoken through a tts_voice. run and run_extended return -1 on error, 0 when escape was pressed, or the 1-based index of the chosen item.
+*/
+class dynamic_menu_item {
+string option;
+bool is_filename;
+}
+class dynamic_menu {
+bool wrap;
+bool allow_escape;
+sound item_preclick;
+tts_voice@ tts_handle;
+dynamic_menu_item[] item_list;
+dynamic_menu() {
+wrap=true;
+allow_escape=true;
+}
+void add_click_sound(const string&in filename) {
+item_preclick.load(filename);
+}
+void add_item(const string&in filename) {
+dynamic_menu_item item;
+item.option=filename;
+item.is_filename=true;
+item_list.insert_last(item);
+}
+void add_item_tts(const string&in text) {
+dynamic_menu_item item;
+item.option=text;
+item.is_filename=false;
+item_list.insert_last(item);
+}
+void set_tts_object(tts_voice@ handle) {
+@tts_handle=handle;
+}
+int run(const string&in intro, bool is_intro_tts) {
+return run_extended(intro,is_intro_tts,0,false);
+}
+void click() {
+if(!item_preclick.active) return;
+item_preclick.stop();
+item_preclick.play();
+}
+int run_extended(const string&in intro, bool is_intro_tts, int start_position, bool auto_speak_first) {
+int item_count=item_list.length();
+if(item_count==0||start_position>item_count) return -1;
+tts_voice@ tts=tts_handle;
+if(@tts==null) @tts=tts_voice();
+sound menu_sound;
+int menu_position=start_position;
+bool speak_item=false;
+bool initial=auto_speak_first&&menu_position>0;
+if(intro!="") {
+if(is_intro_tts) tts.speak_interrupt(intro);
+else if(menu_sound.load(intro)) menu_sound.play();
+}
+while(true) {
+if(speak_item) {
+speak_item=false;
+dynamic_menu_item@ item=item_list[menu_position-1];
+if(item.is_filename) {
+if(tts.speaking) tts.stop();
+if(menu_sound.load(item.option)) menu_sound.play();
+}
+else {
+if(menu_sound.active) menu_sound.close();
+tts.speak_interrupt(item.option);
+}
+}
+if(initial) {
+bool busy=item_list[menu_position-1].is_filename?menu_sound.playing:tts.speaking;
+if(!busy) {
+initial=false;
+speak_item=true;
+continue;
+}
+}
+if(key_pressed(KEY_RETURN)&&menu_position!=0) return menu_position;
+if(allow_escape&&key_pressed(KEY_ESCAPE)) return 0;
+if(key_pressed(KEY_UP)) {
+initial=false;
+if(menu_position==0) menu_position=item_count;
+else if(menu_position==1) {
+if(!wrap) continue;
+click();
+menu_position=item_count;
+}
+else {
+click();
+menu_position--;
+}
+speak_item=true;
+continue;
+}
+if(key_pressed(KEY_DOWN)) {
+initial=false;
+if(menu_position==item_count) {
+if(!wrap) continue;
+click();
+menu_position=1;
+}
+else {
+click();
+menu_position++;
+}
+speak_item=true;
+continue;
+}
+wait(5);
+}
+return -1;
+}
+}

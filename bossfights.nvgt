@@ -1,0 +1,195 @@
+// Level 10: the fireball boss.
+int speed_modifier=0;
+movable_hazard[] boss_fireball;
+class fireboss {
+int health;
+sound field;
+int fireball_interval;
+timer spawnBetween;
+int position;
+fireboss() {
+reset();
+}
+void reset() {
+fireball_interval=11000;
+position=80;
+health=60;
+field.stop();
+}
+void taunt() {
+play_1d("sounds/boss2taunt"+random(1,2)+".wav",position,4,1);
+}
+void throw_fireball() {
+if(spawnBetween.elapsed<random(fireball_interval-1000,fireball_interval+1500)) return;
+taunt();
+spawnBetween.restart();
+boss_fireball.resize(boss_fireball.length()+1);
+movable_hazard@ f=boss_fireball[boss_fireball.length()-1];
+f.pos=position;
+f.strength=random(80,115);
+f.hit_file="sounds/firehit.wav";
+f.speed=random(350,400)-speed_modifier;
+f.abovePlayer=true;
+f.pan_step=4;
+f.volume_step=3;
+f.setup("sounds/fireBall.wav",random(80,110));
+}
+void die() {
+field.stop();
+clear_boss_fireballs();
+sound death;
+death.load("sounds/boss2die.wav");
+play_wait(death);
+}
+void retreat() {
+position+=random(12,17);
+positionBonus2();
+}
+}
+fireboss fboss;
+void clear_boss_fireballs() {
+for(uint x=0; x<boss_fireball.length(); x++) boss_fireball[x].voice.stop();
+boss_fireball.resize(0);
+}
+void boss2fight() {
+current_weapon=4;
+level=10;
+if(musictype!=8) load_music("sounds/boss2mus.ogg");
+banks_stop_all();
+play_skippable("sounds/boss2conv.wav",false);
+if(musictype!=8) {
+music.play_looped();
+music.volume=temp_volume;
+}
+if(!fboss.field.active) fboss.field.load("sounds/boss2elec.wav");
+fboss.field.play_looped();
+fboss.spawnBetween.restart();
+positionBonus2();
+}
+// Restarts the boss fight after the player died or touched the boss.
+void restart_boss2() {
+clear_boss_fireballs();
+speed_modifier=0;
+fboss.fireball_interval=10000;
+playerposition=0;
+boss2fight();
+throw(SIGNAL_LOOP);
+}
+void bonuskeys() {
+while(true) {
+if(key_down(KEY_LCTRL)&&key_pressed(KEY_F9)) {
+music.stop();
+fboss.field.stop();
+clear_boss_fireballs();
+level++;
+restart_level();
+}
+if(key_pressed(KEY_H)) voice.speak_interrupt("health: "+playerhealth);
+if(key_pressed(KEY_A)) voice.speak_interrupt("ammo: "+ammo);
+if(playerhealth<=0) {
+for(uint x=0; x<boss_fireball.length(); x++) boss_fireball[x].voice.volume=-25;
+play_wait(play_stationary("sounds/diebossfire.wav"));
+playerhealth=250;
+fboss.health=60;
+fboss.position=80;
+lives-=3;
+if(lives>0) restart_boss2();
+fboss.field.stop();
+clear_boss_fireballs();
+banks_stop_all();
+sound diecomp;
+diecomp.load("sounds/health0conv.ogg");
+diecomp.play();
+while(diecomp.playing) {
+if(diecomp.position>=45553) music.stop();
+if(key_pressed(KEY_SPACE)||key_pressed(KEY_RETURN)) break;
+wait(5);
+}
+diecomp.stop();
+throw(SIGNAL_MENU);
+}
+if(key_pressed(KEY_PAGEDOWN)||key_pressed(KEY_NUMPAD_3)) music.volume=clamp_volume(music.volume-1);
+if(key_pressed(KEY_PAGEUP)||key_pressed(KEY_NUMPAD_9)) music.volume=clamp_volume(music.volume+1);
+fboss.throw_fireball();
+if(key_down(KEY_SPACE)) machgunshot();
+if(key_pressed(KEY_LEFT)&&playerposition>=0) {
+play_stationary("sounds/step/lvl10/1.wav");
+playerposition--;
+positionBonus2();
+}
+if(key_pressed(KEY_RIGHT)) {
+play_stationary("sounds/step/lvl10/1.wav");
+playerposition++;
+positionBonus2();
+bosscheck();
+}
+if(key_pressed(KEY_ESCAPE)) {
+fboss.field.stop();
+clear_boss_fireballs();
+throw(SIGNAL_MENU);
+}
+if(key_down(KEY_DOWN)) {
+ducked=true;
+play_stationary("sounds/duck.wav");
+while(true) {
+if(key_pressed(KEY_H)) voice.speak_interrupt("health: "+playerhealth);
+if(key_pressed(KEY_A)) voice.speak_interrupt("ammo: "+ammo);
+fboss.throw_fireball();
+for(uint x=0; x<boss_fireball.length(); x++) boss_fireball[x].moveControl(1);
+if(!key_down(KEY_DOWN)) {
+play_stationary("sounds/unduck.wav");
+ducked=false;
+break;
+}
+wait(5);
+}
+}
+for(uint x=0; x<boss_fireball.length(); x++) boss_fireball[x].moveControl(1);
+wait(8);
+}
+}
+void positionBonus2() {
+for(uint x=0; x<boss_fireball.length(); x++) boss_fireball[x].update_voice();
+position_sound_1d(fboss.field,playerposition,fboss.position,4,2);
+banks_update_listener();
+}
+void machgunshot() {
+if(machineguntimer.elapsed<125) return;
+machineguntimer.restart();
+play_stationary("sounds/macgun.wav");
+ammo--;
+if(!(fboss.position<=playerposition+gunrange&&fboss.position>playerposition-gunrange)) return;
+speed_modifier+=30;
+fboss.health-=5;
+play_1d("sounds/boss2hit"+random(1,2)+".wav",fboss.position,4,1);
+fboss.fireball_interval-=750;
+fboss.retreat();
+if(fboss.health>0) return;
+fboss.die();
+speak_interrupt_wait("The boss is dead! You have now gained 7000 points!");
+totalpoints+=7000;
+speak_interrupt_wait("Your total score is:"+totalpoints);
+level=11;
+playerposition=0;
+levelendposition=285;
+boulders=10;
+levelenemies=55;
+fireballs=9;
+fboss.reset();
+speed_modifier=0;
+speak_wait("level 11,");
+levelDesc();
+music.stop();
+restart_level();
+}
+void bosscheck() {
+if(playerposition!=fboss.position) return;
+fboss.field.volume=-13;
+for(uint x=0; x<boss_fireball.length(); x++) boss_fireball[x].voice.volume=-30;
+sound scream;
+scream.load("sounds/boss2elecdie.wav");
+play_wait(scream);
+fboss.field.stop();
+lives--;
+restart_boss2();
+}

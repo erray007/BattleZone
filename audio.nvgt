@@ -1,0 +1,207 @@
+// Audio helpers for Battle Zone.
+// NVGT 0.90 no longer ships BGT's sound_positioning functions, so the exact BGT 1D math lives here.
+// One-shot sounds are served from preloaded sound banks so gameplay never decodes files from disk.
+const int MAX_AUDIBLE_DISTANCE=30;
+const float MIN_VOLUME=-100;
+float clamp_volume(float v) {
+if(v>0) return 0;
+if(v<MIN_VOLUME) return MIN_VOLUME;
+return v;
+}
+void position_sound_1d(sound@ handle, float listener_x, float source_x, float pan_step, float volume_step, float start_pan=0, float start_volume=0) {
+if(@handle==null) return;
+float delta=source_x-listener_x;
+float final_pan=start_pan+delta*pan_step;
+float final_volume=start_volume-abs(delta)*volume_step;
+if(final_pan<-100) final_pan=-100;
+else if(final_pan>100) final_pan=100;
+final_volume=clamp_volume(final_volume);
+if(abs(handle.pan-final_pan)>0.05) handle.pan=final_pan;
+if(abs(handle.volume-final_volume)>0.05) handle.volume=final_volume;
+}
+// Keeps a looping world sound positioned, and silences it while it is beyond the audible distance, like BGT's sound_pool max_distance.
+void place_loop(sound@ handle, float listener_x, float source_x, float pan_step, float volume_step) {
+if(@handle==null||!handle.active) return;
+if(abs(source_x-listener_x)>MAX_AUDIBLE_DISTANCE) {
+if(handle.playing) handle.pause();
+return;
+}
+position_sound_1d(handle,listener_x,source_x,pan_step,volume_step);
+if(!handle.playing&&!game_paused) handle.play_looped();
+}
+string[]@ empty_file_list=array<string>();
+dictionary file_lists;
+// Returns the real files matching a pattern (cached), so missing numbered files can never be picked.
+string[]@ list_files(const string&in dir, const string&in pattern) {
+string key=dir+pattern;
+string[]@ result;
+if(file_lists.get(key,@result)) return result;
+@result=find_files(dir+pattern);
+for(uint i=0; i<result.length(); i++) result[i]=dir+result[i];
+file_lists.set(key,@result);
+return result;
+}
+string random_file(const string&in dir, const string&in pattern) {
+string[]@ files=list_files(dir,pattern);
+if(files.length()==0) return "";
+return files[random(0,files.length()-1)];
+}
+class sound_bank {
+sound[] voices;
+float[] world_x;
+float[] pan_steps;
+float[] volume_steps;
+bool[] positional;
+bool[] held;
+uint next;
+bool ok;
+sound_bank(const string&in filename, uint count) {
+voices.resize(count);
+world_x.resize(count);
+pan_steps.resize(count);
+volume_steps.resize(count);
+positional.resize(count);
+held.resize(count);
+next=0;
+ok=true;
+for(uint i=0; i<count; i++) {
+if(!voices[i].load(filename)) {
+ok=false;
+voices.resize(0);
+return;
+}
+}
+}
+// Prefers an idle voice and only steals the oldest one when every voice is busy.
+sound@ acquire(uint&out index) {
+uint count=voices.length();
+for(uint i=0; i<count; i++) {
+uint v=(next+i)%count;
+if(!voices[v].playing&&!held[v]) {
+index=v;
+next=(v+1)%count;
+return voices[v];
+}
+}
+index=next;
+next=(next+1)%count;
+held[index]=false;
+voices[index].stop();
+return voices[index];
+}
+sound@ play_1d(float listener_x, float x, float pan_step, float volume_step, float pitch) {
+if(!ok) return null;
+if(abs(x-listener_x)>MAX_AUDIBLE_DISTANCE) return null;
+uint v;
+sound@ s=acquire(v);
+world_x[v]=x;
+pan_steps[v]=pan_step;
+volume_steps[v]=volume_step;
+positional[v]=true;
+if(abs(s.pitch-pitch)>0.01) s.pitch=pitch;
+s.seek(0);
+position_sound_1d(s,listener_x,x,pan_step,volume_step);
+s.play();
+return s;
+}
+sound@ play_stationary(float pitch, float volume, float pan) {
+if(!ok) return null;
+uint v;
+sound@ s=acquire(v);
+positional[v]=false;
+if(abs(s.pitch-pitch)>0.01) s.pitch=pitch;
+s.pan=pan;
+s.volume=clamp_volume(volume);
+s.seek(0);
+s.play();
+return s;
+}
+void update_listener(float listener_x) {
+for(uint i=0; i<voices.length(); i++) {
+if(positional[i]&&voices[i].playing) position_sound_1d(voices[i],listener_x,world_x[i],pan_steps[i],volume_steps[i]);
+}
+}
+void stop_all() {
+for(uint i=0; i<voices.length(); i++) {
+held[i]=false;
+voices[i].stop();
+}
+}
+void pause_all() {
+for(uint i=0; i<voices.length(); i++) {
+if(voices[i].playing) {
+voices[i].pause();
+held[i]=true;
+}
+}
+}
+void resume_all() {
+for(uint i=0; i<voices.length(); i++) {
+if(held[i]) {
+held[i]=false;
+voices[i].play();
+}
+}
+}
+}
+dictionary banks;
+sound_bank@[] bank_list;
+sound_bank@ get_bank(const string&in filename, uint count=3) {
+sound_bank@ b;
+if(banks.get(filename,@b)) return b;
+@b=sound_bank(filename,count);
+banks.set(filename,@b);
+bank_list.insert_last(b);
+return b;
+}
+void preload_bank(const string&in filename, uint count=3) {
+get_bank(filename,count);
+}
+void preload_banks(const string&in dir, const string&in pattern, uint count=3) {
+string[]@ files=list_files(dir,pattern);
+for(uint i=0; i<files.length(); i++) get_bank(files[i],count);
+}
+sound@ play_1d(const string&in filename, int x, float pan_step=4, float volume_step=2, float pitch=100) {
+if(filename=="") return null;
+return get_bank(filename).play_1d(playerposition,x,pan_step,volume_step,pitch);
+}
+sound@ play_stationary(const string&in filename, float pitch=100, float volume=0, float pan=0) {
+if(filename=="") return null;
+return get_bank(filename).play_stationary(pitch,volume,pan);
+}
+void banks_update_listener() {
+for(uint i=0; i<bank_list.length(); i++) bank_list[i].update_listener(playerposition);
+}
+void banks_stop_all() {
+for(uint i=0; i<bank_list.length(); i++) bank_list[i].stop_all();
+}
+void banks_pause_all() {
+for(uint i=0; i<bank_list.length(); i++) bank_list[i].pause_all();
+}
+void banks_resume_all() {
+for(uint i=0; i<bank_list.length(); i++) bank_list[i].resume_all();
+}
+// Plays a sound once and blocks until it ends or the player skips it with enter or space.
+void play_skippable(const string&in filename, bool allow_space=true) {
+sound s;
+if(!s.load(filename)) return;
+s.play();
+while(s.playing) {
+if(key_pressed(KEY_RETURN)||(allow_space&&key_pressed(KEY_SPACE))) break;
+wait(5);
+}
+s.stop();
+}
+void play_wait(sound@ s) {
+if(@s==null||!s.active) return;
+s.play();
+while(s.playing) wait(5);
+}
+void speak_wait(const string&in text) {
+voice.speak(text);
+while(voice.speaking) wait(5);
+}
+void speak_interrupt_wait(const string&in text) {
+voice.speak_interrupt(text);
+while(voice.speaking) wait(5);
+}

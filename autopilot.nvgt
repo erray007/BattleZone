@@ -1,0 +1,146 @@
+// Autopilot (left shift + right alt + space): the game plays itself until escape is pressed.
+bool autopiloting=false;
+/*
+Return codes of apCheckMove():
+0 = player is close to a pit
+1 = player can move normally
+2 = player is within range of an enemy
+3 = player is close to blades
+4 = player must use an evade blades item to jump a pit and blades
+5 = player is near a boulder
+6 = an enemy is close behind the player
+7 = an enemy is far behind the player
+*/
+timer useswordtimer;
+timer itemtimerr;
+bool isAttacking=false;
+void autopilotStart() {
+autopiloting=true;
+itemtimerr.restart();
+throw(SIGNAL_LOOP);
+}
+void autopilot_loop() {
+while(true) {
+if(level==5) {
+boss.move();
+if(playerposition>=boss.pos-1&&playerposition<=boss.pos+2) {
+current_weapon=1;
+if(useswordtimer.elapsed>=80) {
+useswordtimer.restart();
+shootsword();
+}
+}
+else {
+if(playerposition>boss.pos) move(2);
+if(playerposition<boss.pos) move(1);
+}
+}
+else {
+apWork();
+move_boulders();
+for(uint x=0; x<blades.length(); x++) {
+if(playerposition==blades[x].position-1&&!avoiding&&evades>0) useevadeblades();
+blades[x].workIt();
+}
+if(itemtimerr.elapsed>=5000) {
+itemtimerr.restart();
+isItemFalling=true;
+catch_item();
+}
+for(uint x=0; x<enemy.length(); x++) {
+if(!enemy[x].isDead&&abs(playerposition-enemy[x].pos)<15) enemy[x].move();
+enemy[x].update_death();
+}
+}
+check_health();
+if(playerhealth<=50) usepotion();
+if(key_pressed(KEY_H)) voice.speak_interrupt("Health: "+playerhealth+", armor: "+armor);
+if(key_pressed(KEY_ESCAPE)) {
+autopiloting=false;
+return;
+}
+wait(8);
+}
+}
+void apWork() {
+switch(apCheckMove()) {
+case 1:
+if(!isAttacking) move(1);
+break;
+case 2:
+case 6:
+if(useswordtimer.elapsed>=70) {
+useswordtimer.restart();
+isAttacking=true;
+shootsword();
+}
+break;
+case 0:
+case 5:
+apJump();
+break;
+case 4:
+useevadeblades();
+apJump();
+break;
+}
+}
+int apCheckMove() {
+for(uint x=0; x<pit.length(); x++) {
+if(playerposition==pit[x].position-2&&blades.length()>0) {
+// Only the first blade was ever considered here; kept as in the original.
+if(playerposition>blades[0].position-4&&playerposition<=blades[0].position+4) return 4;
+return 0;
+}
+}
+for(uint x=0; x<boulder.length(); x++) {
+if(playerposition==boulder[x].pos-3) return 5;
+}
+for(uint x=0; x<enemy.length(); x++) {
+if(enemy[x].pos<=playerposition+swordrange&&enemy[x].pos>playerposition-swordrange) {
+current_weapon=enemy[x].strength>=armor+5?2:1;
+return 2;
+}
+if(enemy[x].pos<playerposition&&enemy[x].pos>0) {
+if(enemy[x].pos>playerposition-15) return 6;
+if(enemy[x].pos<playerposition-15) return 7;
+}
+}
+return 1;
+}
+void apJump() {
+move_all_boulders();
+bool usingblades=chavoid||avoiding;
+play_stationary("sounds/jump.wav");
+jumping=true;
+intheair.restart();
+while(jumping) {
+move_all_boulders();
+for(uint x=0; x<blades.length(); x++) {
+if(playerposition==blades[x].position-1) {
+jumping=false;
+play_step();
+intheair.restart();
+break;
+}
+if(playerposition==blades[x].position&&usingblades&&!chavoid) {
+play_stationary("sounds/bladeoff.wav");
+avoiding=false;
+}
+if(playerposition==blades[x].position&&!usingblades) lose_life("sounds/dieknife.ogg","sounds/bladedie.ogg");
+blades[x].workIt();
+}
+wait(240);
+playerposition++;
+positions();
+// The original could jump past the level end and walk forever; finishing here avoids that soft lock.
+if(playerposition==levelendposition) {
+jumping=false;
+complete_level();
+}
+if(intheair.elapsed>=1000) {
+jumping=false;
+play_step();
+}
+}
+}

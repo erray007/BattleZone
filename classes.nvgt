@@ -1,0 +1,391 @@
+// Game entities: enemies (and the level 5 boss), pits and blades, boulders and fireballs, police cars.
+const int ENEMY_DEAD_POS=-500;
+const int ENEMY_PIT_POS=-150000;
+const int BOSS_SPEED=344;
+class enem {
+sound voice;
+string voice_file;
+bool voice_on;
+int gender;
+int dieseq;
+int posdie;
+int hasGottenHit;
+bool abovePlayer;
+bool attackedByCop;
+timer movetimer;
+bool isDead;
+bool canBeDamaged;
+int weapon;
+bool shouldPlayStep;
+string pain_file;
+string hitplayer_file;
+string diepit_file;
+string die_file;
+string fire_file;
+string drop_file;
+string dropwater_file;
+sound@ die_handle;
+int pos;
+int speed;
+int health;
+int strength;
+enem() {
+gender=enemygender==3?random(1,2):enemygender;
+dieseq=0;
+hasGottenHit=0;
+attackedByCop=false;
+abovePlayer=false;
+weapon=random(1,4);
+voice_on=false;
+}
+~enem() {
+voice.stop();
+}
+void start_voice() {
+voice_on=true;
+update_voice();
+}
+void stop_voice() {
+voice_on=false;
+if(voice.playing) voice.stop();
+}
+// Voices load lazily once the enemy comes within earshot, mirroring BGT's sound_pool max_distance behaviour.
+void update_voice() {
+if(!voice_on) return;
+if(!voice.active) {
+if(abs(pos-playerposition)>MAX_AUDIBLE_DISTANCE) return;
+if(!voice.load(voice_file)) {
+voice_on=false;
+return;
+}
+}
+place_loop(voice,playerposition,pos,4,2);
+}
+void moveControl(int whichdir) {
+if(movetimer.elapsed<speed) return;
+movetimer.restart();
+if(whichdir==1) pos--;
+else if(whichdir==2) pos++;
+update_voice();
+if(shouldPlayStep) play_1d(random_file("sounds/enemystep/lvl"+level+"/","*.*"),pos,4,2);
+if(abs(pos-playerposition)<=1) {
+if(!abovePlayer) {
+if(jumping) {
+if(random(1,25)==1) attack();
+}
+else attack();
+}
+if(abovePlayer&&!ducked) attack();
+}
+if(pos==boobyposition&&canBeDamaged&&boobyposition!=-1) {
+play_1d("sounds/enemytrap.wav",pos);
+boobysound.stop();
+if(strength>20) {
+if(speed==BOSS_SPEED) {
+health-=5;
+play_stationary("sounds/bgrunt"+random(1,2)+".wav",random(96,103));
+}
+else die();
+levelpoints+=50;
+}
+boobyposition=-1;
+if(strength<=20) die();
+}
+if(!canBeDamaged) return;
+for(uint x=0; x<boulder.length(); x++) {
+if(pos==boulder[x].pos+1) {
+if(random(1,4+(3*(gameDiff-1)))==1) move();
+else jump(1);
+}
+}
+for(uint x=0; x<pit.length(); x++) {
+if(pos==pit[x].position+2) {
+int r=random(1,4+(3*(gameDiff-1)));
+if(r==1) move();
+else if(whichdir==1) jump(1);
+}
+if(pos==pit[x].position-2) {
+int r=random(1,4+(3*(gameDiff-1)));
+if(r==1) move();
+else if(whichdir==2) jump(2);
+}
+if(pos==pit[x].position||pos==pit[x].position+1) {
+fall_into_pit();
+return;
+}
+}
+}
+void fall_into_pit() {
+play_1d(diepit_file,pos,4,3);
+isAttacking=false;
+posdie=pos;
+levelpoints+=20;
+stop_voice();
+pos=ENEMY_PIT_POS;
+}
+void move() {
+if(playerposition<pos) moveControl(1);
+if(playerposition>pos) moveControl(2);
+if(movetimer.elapsed>=speed) {
+movetimer.restart();
+if(abs(pos-playerposition)<=1&&!abovePlayer) {
+if(jumping) {
+if(random(1,200)==1) attack();
+}
+else attack();
+}
+}
+}
+void attack() {
+play_1d(fire_file,pos,4,2);
+if(armor>=strength) play_stationary("sounds/enemy/hitarmor/"+random(1,10)+".ogg");
+else {
+playerhealth-=int(strength-armor);
+play_1d(hitplayer_file,pos,4,0.1);
+}
+if(canBeDamaged) retreat();
+}
+// Shared pit-avoidance logic of both retreat variants; returns true when the enemy fell into a pit.
+bool dodge_pits(bool wide_edge, bool jump_relative_to_pit) {
+for(uint x=0; x<pit.length(); x++) {
+if(pos==pit[x].position+2) {
+if(random(1,4+(3*(gameDiff-1)))==1) move();
+else {
+if(pos>playerposition) jump(1);
+if(pos<playerposition) jump(2);
+}
+}
+if(pos==pit[x].position-2) {
+if(random(1,4+(3*(gameDiff-1)))==1) move();
+else {
+int target=jump_relative_to_pit?pit[x].position:playerposition;
+if(pos>target) jump(1);
+if(pos<target) jump(2);
+}
+}
+if(canBeDamaged&&(pos==pit[x].position||pos==pit[x].position+1||(wide_edge&&pos==pit[x].position-1))) {
+fall_into_pit();
+return true;
+}
+}
+return false;
+}
+void retreat(int howmuch) {
+if(pos>playerposition) {
+pos+=howmuch;
+update_voice();
+if(dodge_pits(true,true)) return;
+}
+// Deliberately not an else: a negative howmuch can carry the enemy past the player, as in the original.
+if(pos<playerposition) {
+pos-=howmuch;
+update_voice();
+if(dodge_pits(false,false)) return;
+}
+if(pos==playerposition) {
+pos+=random(1,2)==1?-2:2;
+update_voice();
+}
+}
+void retreat() {
+if(pos>playerposition) {
+for(int x=0; x<random(3,5); x++) moveControl(1);
+if(dodge_pits(true,true)) return;
+}
+else if(pos<playerposition) {
+for(int x=0; x<2; x++) {
+moveControl(2);
+if(dodge_pits(false,false)) return;
+}
+}
+if(pos==playerposition) {
+pos+=random(1,2)==1?-2:2;
+update_voice();
+}
+}
+void die() {
+isDead=true;
+stop_voice();
+@die_handle=play_1d(die_file,pos,4,1,random(97,102));
+dieseq=1;
+posdie=pos;
+pos=ENEMY_DEAD_POS;
+isAttacking=false;
+if(autopiloting) wait(random(400,500));
+}
+// Plays the body drop once the death scream has finished.
+void update_death() {
+if(dieseq!=1) return;
+if(@die_handle!=null&&die_handle.playing) return;
+dieseq=0;
+@die_handle=null;
+if(level==3||level==9) play_1d(dropwater_file,posdie,4,2);
+else play_1d(drop_file,posdie,4,1);
+}
+void jump(int whichway) {
+play_1d("sounds/enemy/jump.wav",pos,4,1);
+if(whichway==1) pos-=4;
+if(whichway==2) pos+=5;
+update_voice();
+}
+void hurt_sound(float volume_step) {
+play_1d(pain_file,pos,4,volume_step,random(95,103));
+}
+}
+class hazard {
+int on_interval;
+timer interval;
+bool isOn;
+bool is_constant;
+bool looped;
+int position;
+sound whereitis;
+~hazard() {
+whereitis.stop();
+}
+void reset(int pos, bool constant, bool playLooped, const string&in filename) {
+if(!whereitis.load(filename)) alert("couldn't find the file","We couldn't find the file "+filename);
+position=pos;
+is_constant=constant;
+looped=playLooped;
+isOn=is_constant;
+if(looped) update_sound();
+}
+void update_sound() {
+if(looped) place_loop(whereitis,playerposition,position,4,3);
+else if(whereitis.playing) position_sound_1d(whereitis,playerposition,position,4,2);
+}
+void workIt() {
+if(interval.elapsed<on_interval) return;
+interval.restart();
+bool usingblades=chavoid||avoiding;
+if(abs(position-playerposition)<=MAX_AUDIBLE_DISTANCE&&!whereitis.playing) {
+position_sound_1d(whereitis,playerposition,position,4,2);
+whereitis.seek(0);
+whereitis.play();
+}
+if(playerposition!=position) return;
+if(usingblades&&!chavoid) {
+avoiding=false;
+play_stationary("sounds/bladeoff.wav");
+}
+if(!usingblades) lose_life("sounds/dieknife.ogg","sounds/bladedie.ogg");
+}
+}
+class movable_hazard {
+sound voice;
+timer movetimer;
+bool canBeDamaged;
+bool abovePlayer;
+string hit_file;
+string crash_file;
+float pan_step;
+float volume_step;
+int pos;
+int speed;
+int strength;
+movable_hazard() {
+abovePlayer=false;
+canBeDamaged=false;
+pan_step=4;
+volume_step=2;
+}
+~movable_hazard() {
+voice.stop();
+}
+void setup(const string&in voicefile, float pitch) {
+voice.load(voicefile);
+voice.pitch=pitch;
+update_voice();
+}
+void update_voice() {
+place_loop(voice,playerposition,pos,pan_step,volume_step);
+}
+void moveControl(int whichdir) {
+if(movetimer.elapsed<speed) return;
+movetimer.restart();
+if(whichdir==1) pos--;
+else if(whichdir==2) pos++;
+update_voice();
+if(abs(pos-playerposition)<=1) {
+if(!abovePlayer&&!jumping) attack();
+if(abovePlayer&&!ducked) attack();
+}
+if(abovePlayer) return;
+for(uint x=0; x<enemy.length(); x++) {
+if(pos==enemy[x].pos&&enemy[x].hasGottenHit<3) {
+play_1d("sounds/enemy/boulderHit.wav",enemy[x].pos,4,2);
+enemy[x].hurt_sound(2);
+enemy[x].health-=random(5,9);
+if(enemy[x].health<=0) {
+enemy[x].die();
+playerpoints+=20;
+}
+enemy[x].hasGottenHit++;
+}
+}
+}
+void attack() {
+play_stationary(crash_file);
+play_1d(hit_file,pos,4,0.1);
+// Armor above the hazard's strength used to heal the player; it now simply absorbs the hit.
+if(strength>armor) playerhealth-=int(strength-armor);
+}
+}
+class neuter {
+int weaponrange;
+sound voice;
+int patrollength;
+int speed;
+int midpatrol;
+bool moveDirectionRight;
+int pos;
+timer movetimer;
+neuter() {
+moveDirectionRight=true;
+}
+~neuter() {
+voice.stop();
+}
+void update_voice() {
+place_loop(voice,playerposition,pos,4,3);
+}
+void move(int direction) {
+if(movetimer.elapsed<speed) return;
+movetimer.restart();
+if(direction==1) pos++;
+if(direction==2) pos--;
+update_voice();
+checkAttack();
+}
+void patrolMove() {
+move(moveDirectionRight?1:2);
+if(pos==midpatrol+patrollength) moveDirectionRight=false;
+if(pos==midpatrol-patrollength) moveDirectionRight=true;
+}
+void checkAttack() {
+for(uint x=0; x<enemy.length(); x++) {
+if(pos>=enemy[x].pos-weaponrange&&pos<enemy[x].pos+weaponrange&&!enemy[x].attackedByCop) {
+attackEnemy(x);
+break;
+}
+}
+if(pos>=playerposition-weaponrange&&pos<playerposition+weaponrange&&!ducked&&random(1,5)<=2) attackPlayer();
+}
+void attackEnemy(uint num) {
+play_1d("sounds/police/fire.wav",pos,4,3);
+enemy[num].hurt_sound(3);
+if(random(1,5+(gameDiff*2))==1) enemy[num].move();
+else {
+if(enemy[num].pos>pos) enemy[num].jump(2);
+if(enemy[num].pos<pos) enemy[num].jump(1);
+}
+enemy[num].health-=random(5,10);
+if(enemy[num].health<=0) enemy[num].die();
+}
+void attackPlayer() {
+play_1d("sounds/police/fire.wav",pos,4,3);
+playerhealth-=random(15,30);
+play_stationary("sounds/police/policeshot.wav");
+}
+}

@@ -1,0 +1,32 @@
+// Battle Zone, an audio game by Carlos Macintosh (GameMadnessInteractive), fork by Menelion Elensúlë, ported from BGT to NVGT.
+#pragma asset sounds
+#pragma asset user guide.txt
+#include "game.nvgt"
+void main() {
+show_window("Battle Zone");
+preload_sounds();
+if(!load_options()) speak_interrupt_wait("The options file could not be found. The default settings will be used. Save your options from within the options menu to turn this message off.");
+play_intro();
+while(true) {
+int choice=main_menu();
+switch(choice) {
+case 1:
+case 2:
+reality=choice==2;
+chooseDiff();
+run_game(true);
+break;
+case 3:
+run_game(false);
+break;
+case 4:
+read_instructions();
+break;
+case 5:
+options_menu();
+break;
+default:
+exit();
+}
+}
+}

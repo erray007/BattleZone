@@ -1,9 +1,10 @@
-double pointmult; //multiplier for all points gained
-int swordrange; //range of sword
-double enemhp; //enemy's health, which will be multiplied
-double bladetime; //time between blades cutting, is subtracted;
-double enemspd; //enemy speed division
-double enemdam; //enemy damage multiplier.
+// Difficulty tables.
+double pointmult; // multiplier for all points gained
+int swordrange; // range of sword
+double enemhp; // enemy health multiplier
+double bladetime; // subtracted from the time between blade cuts
+double enemspd; // enemy speed divisor
+double enemdam; // enemy damage multiplier
 void initDiffs() {
 switch(gameDiff) {
 case 1:
@@ -42,4 +43,5 @@ bladetime=345;
 enemhp=2.6;
 enemspd=2.4;
 break;
-}}
+}
+}

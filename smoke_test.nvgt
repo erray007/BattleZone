@@ -1,0 +1,250 @@
+// Automated smoke test: builds and plays every level without keyboard input and reports crashes, missing sounds and frame hitches.
+// Run with: nvgt smoke_test.nvgt (game audio is muted and speech is sped up while it runs).
+#include "game.nvgt"
+int failures=0;
+int64 worst_frame=0;
+string worst_frame_where;
+void fail(const string&in what) {
+failures++;
+println("FAIL: "+what);
+}
+void note_frame(timer@ t, const string&in where) {
+if(t.elapsed>worst_frame) {
+worst_frame=t.elapsed;
+worst_frame_where=where;
+}
+}
+// Runs one call that may unwind with a game signal; returns the signal, or "" when it returned normally.
+string guarded_signal;
+bool signal_ok() {
+string info=get_exception_info();
+guarded_signal=info;
+if(info==SIGNAL_LOOP||info==SIGNAL_MENU) return true;
+fail("exception '"+info+"' in "+get_exception_function()+" line "+get_exception_line()+" (level "+level+")");
+return false;
+}
+void new_game_state(int diff) {
+reset_session_state();
+gameDiff=diff;
+reality=false;
+lives=100000;
+playerhealth=250;
+boobies=5;
+ammo=500;
+evades=50;
+totalpoints=0;
+armor=0;
+boulders=2;
+fireballs=3;
+polices=4;
+numberofblades=1;
+potions=100;
+current_weapon=1;
+levelenemies=10;
+levelendposition=100;
+numberofpits=2;
+playerposition=0;
+level=1;
+iveheardtheconv=true;
+music.volume=-8;
+}
+bool near_pit(int p) {
+for(uint x=0; x<pit.length(); x++) {
+if(abs(p-pit[x].position)<=1) return true;
+}
+return false;
+}
+// Simulates a jump by landing on the first tile that is not next to a pit.
+void hop_pits() {
+int target=playerposition+1;
+while(near_pit(target)&&target<levelendposition) target++;
+playerposition=target;
+positions();
+checkMove();
+}
+// Plays one regular level by walking right, hopping over pits and fighting; returns when the level changes.
+void play_level(int max_ms) {
+int start_level=level;
+int start_lives=lives;
+timer total;
+timer weapon_timer;
+int weapon_cycle=0;
+timer report;
+while(total.elapsed<max_ms) {
+if(report.elapsed>=5000) {
+report.restart();
+println("  t="+total.elapsed+" pos="+playerposition+" lives="+lives+" health="+playerhealth+" teleports="+teleportpositions.length()+" jumping="+jumping);
+}
+timer frame;
+try {
+if(level!=start_level) return;
+// Levels reset the walking speed, so keep the test player fast after every restart.
+moveinterval=15;
+if(playerhealth<200) playerhealth=200;
+// From level 6 on the walking test player cannot dodge boulders or blades, so it is protected there; earlier levels exercise the damage paths.
+if(level>=6) {
+armor=250;
+chavoid=true;
+}
+update_falling_item();
+if(itemfalling.elapsed>=700) {
+itemfalling.restart();
+items();
+}
+if(isItemFalling&&random(1,40)==1) catch_item();
+if(level>=12) patrol_police(true);
+move_fireballs(true);
+if(level==5) {
+boss.move();
+if(abs(boss.pos-playerposition)>2) move(boss.pos>playerposition?1:2);
+current_weapon=random(1,2);
+if(weapon_timer.elapsed>60) {
+weapon_timer.restart();
+shootsword();
+}
+}
+else {
+work_blades();
+move_enemies();
+update_enemy_deaths();
+move_boulders();
+if(weapon_timer.elapsed>150) {
+weapon_timer.restart();
+weapon_cycle++;
+current_weapon=weapon_cycle%3==0?2:(weapon_cycle%3==1?1:4);
+shootsword();
+}
+if(near_pit(playerposition+1)) hop_pits();
+else move(1);
+}
+check_health();
+}
+catch {
+if(!signal_ok()) return;
+if(guarded_signal==SIGNAL_MENU) return;
+wait(1);
+continue;
+}
+note_frame(frame,"level "+level);
+wait(1);
+}
+if(level==start_level) fail("level "+start_level+" was not finished within "+max_ms+" ms (player at "+playerposition+" of "+levelendposition+", lives lost "+(start_lives-lives)+")");
+else if(start_lives!=lives) println("  lives lost on level "+start_level+": "+(start_lives-lives));
+}
+void test_level10() {
+level=10;
+fboss.reset();
+fboss.field.load("sounds/boss2elec.wav");
+fboss.field.play_looped();
+fboss.fireball_interval=300;
+timer total;
+while(total.elapsed<60000&&level==10) {
+timer frame;
+try {
+if(playerhealth<200) playerhealth=200;
+fboss.throw_fireball();
+for(uint x=0; x<boss_fireball.length(); x++) boss_fireball[x].moveControl(1);
+if(fboss.position-playerposition>4) {
+playerposition++;
+positionBonus2();
+}
+machgunshot();
+}
+catch {
+if(!signal_ok()) return;
+continue;
+}
+note_frame(frame,"level 10");
+wait(5);
+}
+if(level!=11) fail("boss of level 10 was not beaten");
+}
+void test_save_load() {
+level=7;
+lives=4;
+ammo=77;
+totalpoints=12345;
+evades=3;
+gameDiff=3;
+armor=2.5;
+try {
+init_level();
+}
+catch {
+signal_ok();
+}
+levelpoints=99;
+savegame();
+level=1;
+lives=0;
+ammo=0;
+totalpoints=0;
+armor=0;
+bool loaded=false;
+try {
+loaded=loadgame();
+}
+catch {
+signal_ok();
+}
+if(!loaded) fail("loadgame returned false");
+if(level!=7||lives!=4||ammo!=77||totalpoints!=12345||evades!=3||gameDiff!=3||armor!=2.5||levelpoints!=99) fail("save/load round trip mismatch: level "+level+" lives "+lives+" ammo "+ammo+" points "+totalpoints+" evades "+evades+" diff "+gameDiff+" armor "+armor+" levelpoints "+levelpoints);
+file_delete(SAVE_FILE);
+}
+void test_game_over() {
+lives=1;
+playerhealth=0;
+try {
+check_health();
+fail("game over did not unwind");
+}
+catch {
+signal_ok();
+if(guarded_signal!=SIGNAL_MENU) fail("game over unwound with "+guarded_signal);
+}
+}
+void test_pause_lists() {
+sound@[] all;
+collect_world_sounds(all);
+timer@[]@ timers=world_timers();
+if(all.length()<8||timers.length()<9) fail("pause collections are incomplete");
+}
+void main() {
+show_window("Battle Zone smoke test");
+sound_master_volume=-100;
+voice.rate=10;
+voice.volume=0;
+preload_sounds();
+for(uint i=0; i<bank_list.length(); i++) {
+if(!bank_list[i].ok) fail("a preloaded sound bank failed to load");
+}
+for(int diff=1; diff<=4; diff++) {
+new_game_state(diff);
+try {
+init_level();
+}
+catch {
+signal_ok();
+}
+while(level<beatengame) {
+if(level==10) {
+test_level10();
+continue;
+}
+println("difficulty "+diff+", level "+level);
+play_level(90000);
+if(failures>0) break;
+}
+if(failures>0) break;
+}
+for(uint i=0; i<bank_list.length(); i++) {
+if(!bank_list[i].ok) fail("a sound bank failed to load");
+}
+test_save_load();
+test_game_over();
+test_pause_lists();
+stop_all_audio();
+println("banks: "+bank_list.length()+", worst frame: "+worst_frame+" ms at "+worst_frame_where);
+println(failures==0?"SMOKE TEST PASSED":"SMOKE TEST FAILED ("+failures+")");
+exit(failures==0?0:1);
+}
