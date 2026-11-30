@@ -1,6 +1,6 @@
 /*
 Dynamic menu, ported from the BGT dynamic_menu include extended with a click sound.
-Items are either sound files or text spoken through a tts_voice. run and run_extended return -1 on error, 0 when escape was pressed, or the 1-based index of the chosen item.
+Items are either sound files or text spoken through the speech output (screen reader or SAPI). run and run_extended return -1 on error, 0 when escape was pressed, or the 1-based index of the chosen item.
 */
 class dynamic_menu_item {
 string option;
@@ -10,7 +10,6 @@ class dynamic_menu {
 bool wrap;
 bool allow_escape;
 sound item_preclick;
-tts_voice@ tts_handle;
 dynamic_menu_item[] item_list;
 dynamic_menu() {
 wrap=true;
@@ -31,9 +30,6 @@ item.option=text;
 item.is_filename=false;
 item_list.insert_last(item);
 }
-void set_tts_object(tts_voice@ handle) {
-@tts_handle=handle;
-}
 int run(const string&in intro, bool is_intro_tts) {
 return run_extended(intro,is_intro_tts,0,false);
 }
@@ -45,14 +41,12 @@ item_preclick.play();
 int run_extended(const string&in intro, bool is_intro_tts, int start_position, bool auto_speak_first) {
 int item_count=item_list.length();
 if(item_count==0||start_position>item_count) return -1;
-tts_voice@ tts=tts_handle;
-if(@tts==null) @tts=tts_voice();
 sound menu_sound;
 int menu_position=start_position;
 bool speak_item=false;
 bool initial=auto_speak_first&&menu_position>0;
 if(intro!="") {
-if(is_intro_tts) tts.speak_interrupt(intro);
+if(is_intro_tts) speak_interrupt(intro);
 else if(menu_sound.load(intro)) menu_sound.play();
 }
 while(true) {
@@ -60,16 +54,21 @@ if(speak_item) {
 speak_item=false;
 dynamic_menu_item@ item=item_list[menu_position-1];
 if(item.is_filename) {
-if(tts.speaking) tts.stop();
+stop_speech();
 if(menu_sound.load(item.option)) menu_sound.play();
 }
 else {
 if(menu_sound.active) menu_sound.close();
-tts.speak_interrupt(item.option);
+speak_interrupt(item.option);
 }
+}
+// A screen reader queues the first item after the intro itself, so there is nothing to wait for.
+if(initial&&screen_reader_active&&!item_list[menu_position-1].is_filename) {
+initial=false;
+speak(item_list[menu_position-1].option);
 }
 if(initial) {
-bool busy=item_list[menu_position-1].is_filename?menu_sound.playing:tts.speaking;
+bool busy=item_list[menu_position-1].is_filename?menu_sound.playing:is_speaking();
 if(!busy) {
 initial=false;
 speak_item=true;

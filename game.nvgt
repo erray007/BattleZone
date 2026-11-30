@@ -1,4 +1,5 @@
 // Battle Zone game logic. battlezone.nvgt is the entry point; tests include this file directly.
+#include "speech.nvgt"
 #include "audio.nvgt"
 #include "autopilot.nvgt"
 #include "diffstuff.nvgt"
@@ -28,7 +29,6 @@ sound music, ambience, itemsound, levelend, boobysound, cough;
 string music_file;
 string[]@ step_files=array<string>();
 timer intheair, movetimer, itemfalling, changer, leveltimer, machineguntimer, ducktimer;
-tts_voice voice;
 movable_hazard[] boulder;
 movable_hazard[] fireball;
 enem[] enemy;
@@ -109,7 +109,6 @@ music.play_looped();
 music.volume=-9;
 dynamic_menu main;
 main.add_click_sound("sounds/menuclick.wav");
-main.set_tts_object(voice);
 main.add_item_tts("start the game");
 main.add_item_tts("play in reality mode");
 main.add_item_tts("load last saved game");
@@ -126,9 +125,44 @@ if(text=="") {
 speak_interrupt_wait("The user guide could not be found.");
 return;
 }
-voice.speak_interrupt(text);
-while(voice.speaking) {
-if(key_pressed(KEY_SPACE)||key_pressed(KEY_RETURN)) voice.stop();
+if(screen_reader_active) {
+read_text_lines(text);
+return;
+}
+speak_interrupt(text);
+while(is_speaking()) {
+if(key_pressed(KEY_SPACE)||key_pressed(KEY_RETURN)) stop_speech();
+wait(5);
+}
+}
+// Screen readers can't report reliably when a long text has finished, so the guide is read line by line instead of in one go.
+void read_text_lines(const string&in text) {
+string[] lines;
+string[]@ raw=text.split("
+");
+for(uint x=0; x<raw.length(); x++) {
+string line=raw[x].trim_whitespace();
+if(line!="") lines.insert_last(line);
+}
+if(lines.length()==0) return;
+uint current=0;
+speak_interrupt("Use the up and down arrows to read the user guide line by line, home and end to jump, and escape to go back.");
+speak(lines[0]);
+while(true) {
+if(key_pressed(KEY_DOWN)&&current<lines.length()-1) speak_interrupt(lines[++current]);
+if(key_pressed(KEY_UP)&&current>0) speak_interrupt(lines[--current]);
+if(key_pressed(KEY_HOME)) {
+current=0;
+speak_interrupt(lines[current]);
+}
+if(key_pressed(KEY_END)) {
+current=lines.length()-1;
+speak_interrupt(lines[current]);
+}
+if(key_pressed(KEY_ESCAPE)||key_pressed(KEY_RETURN)) {
+stop_speech();
+return;
+}
 wait(5);
 }
 }
@@ -139,7 +173,6 @@ if(!music.load(filename)) music_file="";
 }
 void changeMusic() {
 dynamic_menu musicmenu;
-musicmenu.set_tts_object(voice);
 musicmenu.add_click_sound("sounds/menuclick.wav");
 musicmenu.allow_escape=true;
 musicmenu.add_item_tts("original: dark mark a tark");
@@ -157,7 +190,6 @@ void options_menu() {
 int position=1;
 while(true) {
 dynamic_menu options;
-options.set_tts_object(voice);
 options.add_click_sound("sounds/menuclick.wav");
 options.wrap=true;
 options.allow_escape=true;
@@ -167,6 +199,8 @@ options.add_item_tts("select gender of enemies");
 options.add_item_tts("select sword sound");
 options.add_item_tts("Toggle enemy attack taunt sounds");
 options.add_item_tts("stop all sounds between levels");
+options.add_item_tts("3D audio (HRTF): "+(hrtf_enabled?"on":"off"));
+options.add_item_tts("speech output: "+speech_mode_name());
 options.add_item_tts("save options");
 int result=options.run_extended("Options menu",true,position,true);
 if(result<=0) return;
@@ -194,6 +228,16 @@ stopall=!stopall;
 speak_wait(stopall?"on":"off");
 break;
 case 7:
+set_hrtf(!hrtf_enabled);
+speak_interrupt_wait(hrtf_enabled?"on":"off");
+break;
+case 8:
+speech_mode=(speech_mode+1)%3;
+update_speech_output();
+if(speech_mode==SPEECH_SCREEN_READER&&!screen_reader_active) speak_interrupt_wait("No screen reader is running, so SAPI will be used until one is started.");
+else speak_interrupt_wait(speech_mode_name());
+break;
+case 9:
 optsave();
 return;
 }
@@ -201,7 +245,6 @@ return;
 }
 void genderofenemy() {
 dynamic_menu menu;
-menu.set_tts_object(voice);
 menu.add_click_sound("sounds/menuclick.wav");
 menu.allow_escape=false;
 menu.add_item_tts("male");
@@ -211,7 +254,6 @@ enemygender=menu.run_extended("select the gender of enemy you want!",true,1,true
 }
 void swordplay() {
 dynamic_menu swordmenu;
-swordmenu.set_tts_object(voice);
 swordmenu.add_click_sound("sounds/menuclick.wav");
 swordmenu.allow_escape=false;
 swordmenu.add_item("sounds/sword1.wav");
@@ -223,7 +265,6 @@ whichsword=swordmenu.run("Select the sword sound you want",true);
 }
 void chooseDiff() {
 dynamic_menu diffmenu;
-diffmenu.set_tts_object(voice);
 diffmenu.add_item_tts("boring blast");
 diffmenu.add_item_tts("Medium mass murder");
 diffmenu.add_item_tts("Advanced arson");
@@ -448,8 +489,8 @@ iveheardtheconv=true;
 sound bosssound, boss2;
 bosssound.load("sounds/boss.wav");
 boss2.load("sounds/boss.wav");
-bosssound.pan=-100;
-boss2.pan=100;
+apply_pan(bosssound,-100);
+apply_pan(boss2,100);
 bosssound.play();
 wait(17);
 play_wait(boss2);
@@ -543,7 +584,7 @@ void stop_all_audio() {
 // Leaving from the pause menu or the exit prompt unwinds before those timers were resumed.
 timer@[]@ timers=world_timers();
 for(uint x=0; x<timers.length(); x++) timers[x].resume();
-voice.stop();
+stop_speech();
 dieStopSounds();
 music.stop();
 fboss.field.stop();
@@ -601,7 +642,7 @@ speak_interrupt_wait("Score for this level was "+levelpoints+". You now have "+t
 write_cheats_file();
 if(level>=8) fireballs+=2;
 level++;
-voice.speak("level "+level);
+speak("level "+level);
 levelDesc();
 playerposition=0;
 step_after_init=true;
@@ -639,7 +680,7 @@ levelpoints+=timebonuspoints;
 levelend.volume=-10;
 speak_wait("You spent "+(leveltimer.elapsed/1000)+" seconds on this level, resulting in a time bonus of: "+timebonuspoints);
 totalpoints+=levelpoints;
-voice.speak_interrupt("Score for this level was "+levelpoints+". You now have "+totalpoints+" points total.");
+speak_interrupt("Score for this level was "+levelpoints+". You now have "+totalpoints+" points total.");
 speak_wait("level 6");
 levelDesc();
 restart_level();
@@ -739,9 +780,9 @@ if(level!=5&&itemfalling.elapsed>=5000) {
 itemfalling.restart();
 if(random(1,2)==1) items();
 }
-if(key_pressed(KEY_V)) voice.speak_interrupt(avoiding?"yes":"no");
+if(key_pressed(KEY_V)) speak_interrupt(avoiding?"yes":"no");
 if(key_pressed(KEY_E)) {
-if(ctrl_down()) voice.speak_interrupt(evades+" blade protectors");
+if(ctrl_down()) speak_interrupt(evades+" blade protectors");
 else if(!avoiding) useevadeblades();
 }
 if(key_down(KEY_LALT)&&key_pressed(KEY_G)) totalpoints+=35000;
@@ -774,7 +815,7 @@ if(key_pressed(KEY_1)) weapon(1);
 if(key_pressed(KEY_2)) weapon(2);
 if(key_pressed(KEY_3)) weapon(3);
 if(key_pressed(KEY_4)&&level!=5) weapon(4);
-if(key_pressed(KEY_B)) voice.speak_interrupt(boobies+" booby traps");
+if(key_pressed(KEY_B)) speak_interrupt(boobies+" booby traps");
 if(key_pressed(KEY_F3)) {
 itemfalling.pause();
 changer.pause();
@@ -784,7 +825,7 @@ itemfalling.resume();
 changer.resume();
 leveltimer.resume();
 }
-if(key_pressed(KEY_L)) voice.speak_interrupt(lives+" lives");
+if(key_pressed(KEY_L)) speak_interrupt(lives+" lives");
 if(key_down(KEY_LCTRL)&&key_pressed(KEY_F9)) skip_level();
 if(key_down(KEY_PAGEUP)||key_down(KEY_NUMPAD_9)) {
 music.volume=clamp_volume(music.volume+0.5);
@@ -794,25 +835,25 @@ if((key_down(KEY_PAGEDOWN)||key_down(KEY_NUMPAD_3))&&music.volume>=-65) {
 music.volume=clamp_volume(music.volume-0.5);
 wait(25);
 }
-if(key_pressed(KEY_S)&&!ctrl_down()&&!alt_down()) voice.speak_interrupt(levelpoints+"points");
-if(key_pressed(KEY_T)) voice.speak_interrupt((totalpoints+levelpoints)+" points");
+if(key_pressed(KEY_S)&&!ctrl_down()&&!alt_down()) speak_interrupt(levelpoints+"points");
+if(key_pressed(KEY_T)) speak_interrupt((totalpoints+levelpoints)+" points");
 if(key_pressed(KEY_P)) {
-if(ctrl_down()) voice.speak_interrupt(potions+" potions");
+if(ctrl_down()) speak_interrupt(potions+" potions");
 else usepotion();
 }
 if(key_pressed(KEY_RSHIFT)) {
 if(moveinterval==400) {
-voice.speak_interrupt("running");
+speak_interrupt("running");
 moveinterval=275;
 }
 else {
-voice.speak_interrupt("walking");
+speak_interrupt("walking");
 moveinterval=400;
 }
 }
-if(key_pressed(KEY_H)) voice.speak_interrupt("health: "+playerhealth+". Armor: "+armor);
+if(key_pressed(KEY_H)) speak_interrupt("health: "+playerhealth+". Armor: "+armor);
 if(key_pressed(KEY_UP)&&intheair.elapsed>1000) jumpup();
-if(key_pressed(KEY_A)) voice.speak_interrupt(ammo+" ammo");
+if(key_pressed(KEY_A)) speak_interrupt(ammo+" ammo");
 if(key_down(KEY_RIGHT)) move(1);
 if(key_down(KEY_LEFT)&&playerposition>0) move(2);
 if(key_down(KEY_SPACE)&&current_weapon==4) shootsword();
@@ -823,7 +864,7 @@ wait(5);
 }
 }
 void confirm_exit() {
-voice.speak_interrupt("do you want to exit? Press enter to exit, or space to go back to the game");
+speak_interrupt("do you want to exit? Press enter to exit, or space to go back to the game");
 leveltimer.pause();
 itemfalling.pause();
 while(true) {
@@ -831,7 +872,7 @@ if(key_pressed(KEY_RETURN)) return_to_menu();
 if(key_pressed(KEY_SPACE)) break;
 wait(5);
 }
-voice.stop();
+stop_speech();
 itemfalling.resume();
 leveltimer.resume();
 }
@@ -1048,16 +1089,16 @@ void weapon(int whichWeapon) {
 current_weapon=whichWeapon;
 switch(current_weapon) {
 case 1:
-voice.speak_interrupt("sword!");
+speak_interrupt("sword!");
 break;
 case 2:
-voice.speak_interrupt("gun!");
+speak_interrupt("gun!");
 break;
 case 3:
-voice.speak_interrupt("booby traps!");
+speak_interrupt("booby traps!");
 break;
 case 4:
-voice.speak_interrupt("machine gun!");
+speak_interrupt("machine gun!");
 break;
 }
 }
@@ -1065,7 +1106,7 @@ void items() {
 itemfalling.restart();
 isItemFalling=true;
 item_lane=random(-1,1);
-itemsound.pan=item_lane*100;
+apply_pan(itemsound,item_lane*100);
 if(chitems) catch_item();
 else if(!itemsound.playing) itemsound.play_looped();
 }
@@ -1116,7 +1157,7 @@ play_stationary("sounds/fake.wav");
 break;
 case 3:
 case 10:
-voice.speak_interrupt("extra points!");
+speak_interrupt("extra points!");
 levelpoints+=100+(25*(gameDiff-1));
 break;
 case 4:
@@ -1127,7 +1168,7 @@ break;
 case 5:
 case 11:
 boobies+=3+(4*(gameDiff-1));
-voice.speak_interrupt("booby traps!");
+speak_interrupt("booby traps!");
 break;
 case 6:
 case 12:
@@ -1140,7 +1181,7 @@ case 7:
 case 13:
 case 15:
 case 18:
-voice.speak_interrupt("extra life!");
+speak_interrupt("extra life!");
 lives++;
 break;
 }
@@ -1216,7 +1257,6 @@ return 0;
 }
 void shop() {
 dynamic_menu shopmenu;
-shopmenu.set_tts_object(voice);
 shopmenu.add_item_tts("buy extra lives, 4000 points per life");
 shopmenu.add_item_tts("Buy potions, 1000 points per potion");
 shopmenu.add_item_tts("buy ammo, 900 points for each pack of 30 ammo");
@@ -1231,22 +1271,22 @@ string[] names={"lives","potions","ammo packs","booby trap sets","armor ratings"
 int[] costs={4000,1000,900,1200,800,1500};
 string name=names[result-1];
 int cost=costs[result-1];
-voice.speak_interrupt("How much of the item do you want to buy?");
+speak_interrupt("How much of the item do you want to buy?");
 int buy=read_quantity();
 int price=cost*buy;
-voice.speak_interrupt("so. You want to buy "+buy+" "+name+". I hope you have "+price+" points to give me, because that's how much it will cost. You still want to buy it?");
+speak_interrupt("so. You want to buy "+buy+" "+name+". I hope you have "+price+" points to give me, because that's how much it will cost. You still want to buy it?");
 while(true) {
 if(key_pressed(KEY_N)) return;
 if(key_pressed(KEY_Y)) break;
 wait(5);
 }
 if(totalpoints<price) {
-voice.speak_interrupt("What do you think you are doing? Are you trying to cheat the shopkeeper? Well, you don't have enough points to buy stuff. Sorry man, come back later, and don't cheap me next time!");
+speak_interrupt("What do you think you are doing? Are you trying to cheat the shopkeeper? Well, you don't have enough points to buy stuff. Sorry man, come back later, and don't cheap me next time!");
 return;
 }
 string cash="sounds/money"+random(1,2)+".wav";
 play_wait(play_stationary(cash));
-voice.stop();
+stop_speech();
 totalpoints-=price;
 switch(result) {
 case 1:
@@ -1278,7 +1318,7 @@ break;
 }
 void useevadeblades() {
 if(evades<=0) {
-voice.speak_interrupt("you don't have any more evade blade items!");
+speak_interrupt("you don't have any more evade blade items!");
 return;
 }
 avoiding=true;
@@ -1331,30 +1371,30 @@ timers[x].pause();
 }
 while(true) {
 if(key_pressed(KEY_ESCAPE)) {
-voice.speak_interrupt("do you want to exit? Press enter to exit, or space to return to the game");
+speak_interrupt("do you want to exit? Press enter to exit, or space to return to the game");
 while(true) {
 if(key_pressed(KEY_RETURN)) {
 paus.stop();
 return_to_menu();
 }
 if(key_pressed(KEY_SPACE)) {
-voice.stop();
+stop_speech();
 break;
 }
 wait(5);
 }
 }
-if(key_pressed(KEY_T)) voice.speak_interrupt(number_to_words(totalpoints+levelpoints,true)+" points");
-if(key_pressed(KEY_A)) voice.speak_interrupt(ammo+" ammo");
-if(key_pressed(KEY_B)) voice.speak_interrupt(boobies+" traps");
-if(ctrl_down()&&key_pressed(KEY_P)) voice.speak_interrupt(potions+" potions");
-if(key_pressed(KEY_H)) voice.speak_interrupt("health "+playerhealth+", armor "+armor);
-if(key_pressed(KEY_TAB)) voice.speak_interrupt("level"+level);
+if(key_pressed(KEY_T)) speak_interrupt(number_to_words(totalpoints+levelpoints,true)+" points");
+if(key_pressed(KEY_A)) speak_interrupt(ammo+" ammo");
+if(key_pressed(KEY_B)) speak_interrupt(boobies+" traps");
+if(ctrl_down()&&key_pressed(KEY_P)) speak_interrupt(potions+" potions");
+if(key_pressed(KEY_H)) speak_interrupt("health "+playerhealth+", armor "+armor);
+if(key_pressed(KEY_TAB)) speak_interrupt("level"+level);
 if(key_pressed(KEY_SPACE)) {
 if(paus.playing) paus.pause();
 else paus.play_looped();
 }
-if(key_pressed(KEY_L)) voice.speak_interrupt(lives+" lives");
+if(key_pressed(KEY_L)) speak_interrupt(lives+" lives");
 if(key_pressed(KEY_F8)) break;
 wait(5);
 }
@@ -1478,10 +1518,21 @@ stopall=parts[3]=="1";
 enemytaunt=parts[4]=="1";
 int eg=parse_int(parts[5]);
 if(eg>=1&&eg<=3) enemygender=eg;
+// Fields added by the NVGT port; older files simply keep the defaults.
+if(parts.length()>=7) set_hrtf(parts[6]=="1");
+if(parts.length()>=8) {
+int sm=parse_int(parts[7]);
+if(sm>=SPEECH_AUTO&&sm<=SPEECH_SAPI) speech_mode=sm;
+}
 return true;
 }
+string speech_mode_name() {
+if(speech_mode==SPEECH_SAPI) return "SAPI";
+if(speech_mode==SPEECH_SCREEN_READER) return "screen reader";
+return "automatic, currently "+speech_output_name();
+}
 void optsave() {
-string data=musictype+" "+whichsword+" "+(isUsingLaptop?"1":"0")+" "+(stopall?"1":"0")+" "+(enemytaunt?"1":"0")+" "+enemygender;
+string data=musictype+" "+whichsword+" "+(isUsingLaptop?"1":"0")+" "+(stopall?"1":"0")+" "+(enemytaunt?"1":"0")+" "+enemygender+" "+(hrtf_enabled?"1":"0")+" "+speech_mode;
 if(file_put_contents(OPTIONS_FILE,data)) speak_interrupt_wait("options were saved!");
 else speak_interrupt_wait("The options could not be saved!");
 }

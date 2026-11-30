@@ -51,6 +51,13 @@ Read `user guide.txt` for the full manual. You can also open it from the main me
 
 The cheats are in `cheats.txt`.
 
+## Audio and speech options
+
+The options menu has two settings that are new in the NVGT port. Both are saved with the other options.
+
+- **3D audio (HRTF):** plays the game's sounds binaurally for headphones. Volume and left/right spread follow the original game, and HRTF adds the direction cues. It is off by default.
+- **Speech output:** automatic, screen reader, or SAPI. Automatic uses your screen reader (NVDA, JAWS and others) when one is running, and SAPI otherwise. With a screen reader, the user guide is read line by line with the arrow keys. Screen readers can't report when a sentence has finished, so pauses after spoken messages are timed from the text length. Press Enter or Space to skip them.
+
 ## Changes in the NVGT port
 
 ### Engine and structure

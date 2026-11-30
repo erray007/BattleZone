@@ -22,8 +22,8 @@ name_list.insert_last(sound_load_name);
 desc_list.insert_last(sound_description);
 }
 void announce() {
-voice.speak_interrupt(desc_list[item_number]);
-if(speak_values) voice.speak((item_number+1)+" of "+desc_list.length());
+speak_interrupt(desc_list[item_number]);
+if(speak_values) speak((item_number+1)+" of "+desc_list.length());
 }
 int run(const string&in title) {
 if(desc_list.length()==0) {
@@ -34,8 +34,8 @@ if(title=="") {
 alert("error","title string is blank. The title string cannot be blank.");
 return -1;
 }
-voice.speak_interrupt(title);
-voice.speak(desc_list[0]);
+speak_interrupt(title);
+speak(desc_list[0]);
 uint last=desc_list.length()-1;
 while(true) {
 if(key_pressed(KEY_DOWN)) {
@@ -48,7 +48,7 @@ else if(wrap) {
 item_number=0;
 announce();
 }
-else if(speak_boundaries) voice.speak_interrupt(desc_list[item_number]);
+else if(speak_boundaries) speak_interrupt(desc_list[item_number]);
 }
 if(key_pressed(KEY_UP)) {
 if(stop_arrow_keys) play_sound.stop();
@@ -60,7 +60,7 @@ else if(wrap) {
 item_number=last;
 announce();
 }
-else if(speak_boundaries) voice.speak_interrupt(desc_list[item_number]);
+else if(speak_boundaries) speak_interrupt(desc_list[item_number]);
 }
 if(key_pressed(KEY_RETURN)) play(item_number);
 if(allow_escape&&key_pressed(KEY_ESCAPE)) {

@@ -16,8 +16,36 @@ float final_volume=start_volume-abs(delta)*volume_step;
 if(final_pan<-100) final_pan=-100;
 else if(final_pan>100) final_pan=100;
 final_volume=clamp_volume(final_volume);
-if(abs(handle.pan-final_pan)>0.05) handle.pan=final_pan;
+apply_pan(handle,final_pan);
 if(abs(handle.volume-final_volume)>0.05) handle.volume=final_volume;
+}
+bool hrtf_enabled=false;
+void set_hrtf(bool enabled) {
+hrtf_enabled=enabled;
+set_sound_global_hrtf(enabled);
+}
+// With HRTF the BGT pan (-100 to 100) becomes an angle from straight ahead (0) to fully left or right (90 degrees), so sounds keep the original left/right spread but gain binaural cues.
+// Distance attenuation stays with the BGT volume math, so the engine's own rolloff is switched off.
+void apply_pan(sound@ handle, float pan) {
+if(!hrtf_enabled) {
+if(handle.spatialization_enabled) handle.spatialization_enabled=false;
+if(abs(handle.pan-pan)>0.05) handle.pan=pan;
+return;
+}
+if(abs(pan)<0.05) {
+if(handle.spatialization_enabled) handle.spatialization_enabled=false;
+if(abs(handle.pan)>0.05) handle.pan=0;
+return;
+}
+if(!handle.hrtf) {
+handle.hrtf=true;
+handle.rolloff=0;
+handle.positioning=AUDIO_POSITIONING_ABSOLUTE;
+}
+if(abs(handle.pan)>0.05) handle.pan=0;
+if(!handle.spatialization_enabled) handle.spatialization_enabled=true;
+float angle=pan/100*1.5707963;
+handle.set_position_3d(sin(angle),cos(angle),0);
 }
 // Keeps a looping world sound positioned, and silences it while it is beyond the audible distance, like BGT's sound_pool max_distance.
 void place_loop(sound@ handle, float listener_x, float source_x, float pan_step, float volume_step) {
@@ -110,7 +138,7 @@ uint v;
 sound@ s=acquire(v);
 positional[v]=false;
 if(abs(s.pitch-pitch)>0.01) s.pitch=pitch;
-s.pan=pan;
+apply_pan(s,pan);
 s.volume=clamp_volume(volume);
 s.seek(0);
 s.play();
@@ -196,12 +224,4 @@ void play_wait(sound@ s) {
 if(@s==null||!s.active) return;
 s.play();
 while(s.playing) wait(5);
-}
-void speak_wait(const string&in text) {
-voice.speak(text);
-while(voice.speaking) wait(5);
-}
-void speak_interrupt_wait(const string&in text) {
-voice.speak_interrupt(text);
-while(voice.speaking) wait(5);
 }

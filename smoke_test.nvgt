@@ -210,7 +210,6 @@ timer@[]@ timers=world_timers();
 if(all.length()<8||timers.length()<9) fail("pause collections are incomplete");
 }
 void main() {
-show_window("Battle Zone smoke test");
 sound_master_volume=-100;
 voice.rate=10;
 voice.volume=0;
@@ -219,6 +218,8 @@ for(uint i=0; i<bank_list.length(); i++) {
 if(!bank_list[i].ok) fail("a preloaded sound bank failed to load");
 }
 for(int diff=1; diff<=4; diff++) {
+// The last two difficulties run with HRTF so both positioning paths are exercised.
+set_hrtf(diff>=3);
 new_game_state(diff);
 try {
 init_level();

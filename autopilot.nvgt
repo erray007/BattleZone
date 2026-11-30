@@ -54,7 +54,7 @@ enemy[x].update_death();
 }
 check_health();
 if(playerhealth<=50) usepotion();
-if(key_pressed(KEY_H)) voice.speak_interrupt("Health: "+playerhealth+", armor: "+armor);
+if(key_pressed(KEY_H)) speak_interrupt("Health: "+playerhealth+", armor: "+armor);
 if(key_pressed(KEY_ESCAPE)) {
 autopiloting=false;
 return;

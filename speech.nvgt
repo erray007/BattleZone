@@ -1,0 +1,52 @@
+// Speech output: either the running screen reader (NVDA, JAWS and others) or SAPI through tts_voice.
+const int SPEECH_AUTO=0, SPEECH_SCREEN_READER=1, SPEECH_SAPI=2;
+int speech_mode=SPEECH_AUTO;
+bool screen_reader_active=false;
+tts_voice voice;
+// Call after speech_mode changes; detecting the screen reader on every call would be wasteful.
+void update_speech_output() {
+bool reader=SCREEN_READER_AVAILABLE&&screen_reader_detect()!="";
+screen_reader_active=reader&&speech_mode!=SPEECH_SAPI;
+if(screen_reader_active) voice.stop();
+}
+string speech_output_name() {
+if(screen_reader_active) return screen_reader_detect();
+return "SAPI";
+}
+void speak(const string&in text) {
+if(screen_reader_active) screen_reader_speak(text,false);
+else voice.speak(text);
+}
+void speak_interrupt(const string&in text) {
+if(screen_reader_active) screen_reader_speak(text,true);
+else voice.speak_interrupt(text);
+}
+void stop_speech() {
+if(screen_reader_active) screen_reader_silence();
+else voice.stop();
+}
+bool is_speaking() {
+if(screen_reader_active) return screen_reader_is_speaking();
+return voice.speaking;
+}
+// Screen readers can't tell reliably when a phrase has finished (NVDA reports silence mid-sentence), so the wait is estimated from the text length at a normal speech rate; enter or space skips it.
+void wait_for_speech(const string&in text) {
+if(!screen_reader_active) {
+while(voice.speaking) wait(5);
+return;
+}
+timer total;
+int64 limit=300+text.length()*60;
+while(total.elapsed<limit) {
+if(key_pressed(KEY_RETURN)||key_pressed(KEY_SPACE)) return;
+wait(5);
+}
+}
+void speak_wait(const string&in text) {
+speak(text);
+wait_for_speech(text);
+}
+void speak_interrupt_wait(const string&in text) {
+speak_interrupt(text);
+wait_for_speech(text);
+}

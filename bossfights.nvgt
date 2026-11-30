@@ -84,8 +84,8 @@ clear_boss_fireballs();
 level++;
 restart_level();
 }
-if(key_pressed(KEY_H)) voice.speak_interrupt("health: "+playerhealth);
-if(key_pressed(KEY_A)) voice.speak_interrupt("ammo: "+ammo);
+if(key_pressed(KEY_H)) speak_interrupt("health: "+playerhealth);
+if(key_pressed(KEY_A)) speak_interrupt("ammo: "+ammo);
 if(playerhealth<=0) {
 for(uint x=0; x<boss_fireball.length(); x++) boss_fireball[x].voice.volume=-25;
 play_wait(play_stationary("sounds/diebossfire.wav"));
@@ -132,8 +132,8 @@ if(key_down(KEY_DOWN)) {
 ducked=true;
 play_stationary("sounds/duck.wav");
 while(true) {
-if(key_pressed(KEY_H)) voice.speak_interrupt("health: "+playerhealth);
-if(key_pressed(KEY_A)) voice.speak_interrupt("ammo: "+ammo);
+if(key_pressed(KEY_H)) speak_interrupt("health: "+playerhealth);
+if(key_pressed(KEY_A)) speak_interrupt("ammo: "+ammo);
 fboss.throw_fireball();
 for(uint x=0; x<boss_fireball.length(); x++) boss_fireball[x].moveControl(1);
 if(!key_down(KEY_DOWN)) {

@@ -5,7 +5,9 @@
 void main() {
 show_window("Battle Zone");
 preload_sounds();
-if(!load_options()) speak_interrupt_wait("The options file could not be found. The default settings will be used. Save your options from within the options menu to turn this message off.");
+bool options_found=load_options();
+update_speech_output();
+if(!options_found) speak_interrupt_wait("The options file could not be found. The default settings will be used. Save your options from within the options menu to turn this message off.");
 play_intro();
 while(true) {
 int choice=main_menu();
